@@ -1,0 +1,77 @@
+{
+  "schema_version": "aorta-dashboard.dataset-manifest.v1",
+  "generated_at": "2026-01-01T00:00:00.000Z",
+  "dataset": {
+    "id": "public-synthetic-demo",
+    "name": "Synthetic Aorta Demo",
+    "description": "Generated non-patient meshes for public dashboard development."
+  },
+  "cases": [
+    {
+      "case_id": "demo-aorta-001",
+      "label": "Synthetic reference",
+      "group": "Demo",
+      "source": {
+        "kind": "synthetic_fixture",
+        "filename": "demo-aorta-001.stl",
+        "display_mesh_path": "/demo/display-meshes/demo-aorta-001.json"
+      },
+      "mesh_display_path": "/demo/display-meshes/demo-aorta-001.json",
+      "sphere_display_path": "/demo/spheres/demo-aorta-001.json",
+      "metrics": {
+        "relative_radius": 1,
+        "synthetic_bulge": 0.2,
+        "centerline_bend": 0.18
+      },
+      "metadata": {
+        "data_role": "synthetic_demo_no_patient_data",
+        "generated_surface": "parametric_open_tube",
+        "privacy_note": "No patient data or real source mesh path is included."
+      }
+    },
+    {
+      "case_id": "demo-aorta-002",
+      "label": "Synthetic widened segment",
+      "group": "Demo",
+      "source": {
+        "kind": "synthetic_fixture",
+        "filename": "demo-aorta-002.stl",
+        "display_mesh_path": "/demo/display-meshes/demo-aorta-002.json"
+      },
+      "mesh_display_path": "/demo/display-meshes/demo-aorta-002.json",
+      "sphere_display_path": "/demo/spheres/demo-aorta-002.json",
+      "metrics": {
+        "relative_radius": 1.04,
+        "synthetic_bulge": 0.48,
+        "centerline_bend": 0.28
+      },
+      "metadata": {
+        "data_role": "synthetic_demo_no_patient_data",
+        "generated_surface": "parametric_open_tube",
+        "privacy_note": "No patient data or real source mesh path is included."
+      }
+    },
+    {
+      "case_id": "demo-aorta-003",
+      "label": "Synthetic tapered segment",
+      "group": "Demo",
+      "source": {
+        "kind": "synthetic_fixture",
+        "filename": "demo-aorta-003.stl",
+        "display_mesh_path": "/demo/display-meshes/demo-aorta-003.json"
+      },
+      "mesh_display_path": "/demo/display-meshes/demo-aorta-003.json",
+      "sphere_display_path": "/demo/spheres/demo-aorta-003.json",
+      "metrics": {
+        "relative_radius": 0.94,
+        "synthetic_bulge": 0.12,
+        "centerline_bend": -0.2
+      },
+      "metadata": {
+        "data_role": "synthetic_demo_no_patient_data",
+        "generated_surface": "parametric_open_tube",
+        "privacy_note": "No patient data or real source mesh path is included."
+      }
+    }
+  ]
+}

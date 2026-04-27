@@ -1,0 +1,25 @@
+{
+  "name": "aorta-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "node scripts/preview-local-server.mjs",
+    "preview:local": "node scripts/preview-local-server.mjs",
+    "fixture:generate": "node scripts/generate-public-fixture.mjs",
+    "generate:fixture": "node scripts/generate-public-fixture.mjs",
+    "clean:generated": "node scripts/clean-generated.mjs",
+    "audit:public": "node scripts/audit-public-safety.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "npm run clean:generated && npm run generate:fixture && npm test && npm run audit:public && npm run build"
+  },
+  "devDependencies": {
+    "vite": "^8.0.10"
+  }
+}

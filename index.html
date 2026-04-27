@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Aorta Discovery Dashboard</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="src/styles.css?v=20260425-field-legend">
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="topbar" aria-label="Dashboard controls">
+        <div class="identity">
+          <h1>Aorta</h1>
+          <p id="statusLine" class="status-line" aria-live="polite">Loading scans...</p>
+        </div>
+        <div class="control-grid">
+          <section class="patient-search" aria-label="Patient search">
+            <label for="patientSearch">Patient</label>
+            <div class="search-row">
+              <input id="patientSearch" type="search" placeholder="Patient ID..." autocomplete="off">
+              <button id="patientClear" type="button" aria-label="Clear patient search">Clear</button>
+              <button id="methodsOpen" type="button">Methods</button>
+            </div>
+            <div id="patientResults" class="search-results" role="listbox" aria-label="Patient results" hidden></div>
+          </section>
+          <section class="view-switcher" aria-label="Patient lens">
+            <span>Patients</span>
+            <div class="segmented-controls lens-controls" id="lensControl" role="radiogroup" aria-label="Patient lens"></div>
+          </section>
+          <section class="view-switcher" aria-label="Surface layout">
+            <span>Surface</span>
+            <div class="segmented-controls" id="meshViewControl" role="radiogroup" aria-label="Surface view">
+              <button type="button" data-view="single" aria-pressed="true">Single</button>
+              <button type="button" data-view="compare_ct" aria-pressed="false">Sequence</button>
+            </div>
+          </section>
+          <section class="field-switcher" aria-label="Canonical sphere field">
+            <span>Color</span>
+            <div id="fieldControl" class="field-controls" role="radiogroup" aria-label="Canonical sphere field"></div>
+          </section>
+          <section class="mesh-upload" aria-label="Local STL upload">
+            <span>Local mesh</span>
+            <div class="upload-row">
+              <input id="meshUpload" class="visually-hidden" type="file" accept=".stl,model/stl">
+              <label class="upload-button" for="meshUpload">Upload STL</label>
+              <button id="meshUploadClear" type="button" hidden>Clear</button>
+            </div>
+            <p id="meshUploadStatus" class="upload-status">Uploads render the surface first. The canonical sphere map is generated on demand.</p>
+          </section>
+        </div>
+      </section>
+
+      <section class="workspace-grid" aria-label="Primary visual workspaces">
+        <section class="workspace-pane mesh-pane" aria-labelledby="meshTitle">
+          <h2 id="meshTitle" class="visually-hidden">Surface</h2>
+          <div class="pane-heading">
+            <div>
+              <strong id="meshPaneTitle">Surface</strong>
+            </div>
+            <div class="workspace-actions">
+              <button id="meshReset" type="button">Reset</button>
+              <label class="inline-control opacity-control"><span>Opacity</span><input id="meshOpacity" type="range" min="0" max="100" value="88"><output id="meshOpacityValue" for="meshOpacity">88%</output></label>
+            </div>
+          </div>
+          <canvas id="meshCanvas" width="720" height="520" tabindex="0" aria-label="Aorta surface workspace" aria-describedby="meshMeta"></canvas>
+          <p id="meshMeta" class="workspace-meta"></p>
+        </section>
+
+        <div id="temporalDial" class="temporal-frame-control" aria-label="Temporal frame selector"></div>
+
+        <section class="workspace-pane sphere-pane" aria-labelledby="sphereTitle">
+          <div class="pane-heading">
+            <div>
+              <h2 id="sphereTitle">Canonical sphere</h2>
+            </div>
+            <div class="workspace-actions">
+              <button id="sphereReset" type="button">Reset</button>
+            </div>
+          </div>
+          <canvas id="sphereCanvas" width="720" height="520" tabindex="0" aria-label="Canonical sphere map workspace" aria-describedby="sphereMeta"></canvas>
+          <div id="sphereMeta" class="workspace-meta field-legend-host"></div>
+        </section>
+
+        <aside class="dossier-pane" aria-label="Selected scan dossier">
+          <button id="dossierToggle" class="dossier-toggle" type="button" aria-expanded="false">
+            <span>Scan</span>
+            <strong id="dossierTitle">Select a scan</strong>
+          </button>
+          <button id="dossierClose" class="dossier-close" type="button" aria-label="Close dossier">&times;</button>
+          <section class="dossier-content">
+            <p class="eyebrow">Dossier</p>
+            <dl id="dossierList" class="kv-list"></dl>
+            <div id="claimBoundary" class="claim-boundary"></div>
+          </section>
+        </aside>
+      </section>
+
+      <section id="contextGrid" class="context-grid" aria-label="Context panels">
+        <section class="context-pane" aria-labelledby="contextTitle">
+          <div class="section-heading">
+            <h2 id="contextTitle">Patient path</h2>
+            <span id="contextMeta" class="count-pill"></span>
+          </div>
+          <div id="contextPanel" class="context-feed"></div>
+        </section>
+      </section>
+
+      <section id="methodOverlay" class="method-overlay" aria-label="Methods and caveats" hidden>
+        <div class="method-sheet" role="dialog" aria-modal="true" aria-labelledby="methodTitle" tabindex="-1">
+          <button id="methodsClose" class="close" type="button">Close</button>
+          <p class="eyebrow">Methods</p>
+          <h2 id="methodTitle">Methods</h2>
+          <p class="lead" id="methodLead"></p>
+          <section class="modal-section">
+            <h3>Measures</h3>
+            <div id="methodCards" class="method-cards"></div>
+          </section>
+          <section class="modal-section">
+            <h3>Cautions</h3>
+            <div class="qc-heading">
+              <span id="warningCount" class="count-pill">0</span>
+            </div>
+            <ul id="qcWarnings" class="warning-list"></ul>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="src/main.js?v=20260425-field-legend"></script>
+  </body>
+</html>
