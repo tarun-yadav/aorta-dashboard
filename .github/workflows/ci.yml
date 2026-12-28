@@ -21,14 +21,20 @@ jobs:
         run: npm ci
       - name: Dependency audit
         run: npm audit --audit-level=high
-      - name: Generate fixture
-        run: npm run fixture:generate
+      - name: Verify the committed demo
+        run: |
+          npm run fixture:generate
+          git diff --exit-code --quiet -- public/demo
       - name: Test
         run: npm test
       - name: Public safety audit
         run: npm run audit:public
       - name: Build
-        run: npm run build
+        run: |
+          echo '{}' > public/unrelated.json
+          npm run build
+          test ! -e dist/unrelated.json
+          diff -qr public/demo dist/demo
 
   source-safety:
     runs-on: ubuntu-latest

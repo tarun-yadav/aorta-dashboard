@@ -1,36 +1,73 @@
 # Dependency, build, preview, and test output.
 node_modules/
 dist/
-output/
+cache/
 .vite/
 coverage/
 .DS_Store
 *.swp
 *.log
 
-# Real datasets and generated private display output belong outside this repo.
-data/
+# Python source guard bytecode/test output.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Private sources, research exports and local credentials.
 local/
-cache/
+private/
+tmp/
+data/
+datasets/
+scans/
+artifacts/
+evidence/
+figures/
+reports/
+results/
+exports/
+output/
 .env
 .env.*
 !.env.example
 *.pem
 *.key
-*.dcm
-*.nii
-*.nii.gz
 *.stl
+*.ply
 *.obj
 *.vtk
-*.vtu
 *.vtp
-*.ply
-*.npy
+*.vtu
+*.dcm
+*.dicom
+*.nii
+*.mha
+*.mhd
+*.nrrd
 *.npz
-# The explicitly synthetic public/demo fixture remains versioned.
+*.npy
+*.h5
+*.hdf5
+*.csv
+*.tsv
+*.xlsx
+*.json
+*.jsonl
+*.ipynb
+*.pdf
+*.docx
+*.pptx
+*.zip
+*.gz
+*.tar*
 
-# Python source guard bytecode/test output.
-__pycache__/
-*.py[cod]
-.pytest_cache/
+# Only the dependency manifests and the seven synthetic files are public.
+!/package.json
+!/package-lock.json
+/public/**
+!/public/demo/
+!/public/demo/dataset-manifest.json
+!/public/demo/display-meshes/
+!/public/demo/display-meshes/demo-aorta-00[123].json
+!/public/demo/spheres/
+!/public/demo/spheres/demo-aorta-00[123].json

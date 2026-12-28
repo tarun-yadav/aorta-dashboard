@@ -19,13 +19,15 @@ public-source audit, then builds. `preview` serves source meshes and the applica
 
 ## Repository sections
 
-`src/` owns browser display, mesh parsing, and analysis presentation. `scripts/`
-owns fixture generation, source safety audit, and local API; `scripts/lib/` contains
-the explicit display-command adapter boundary. `tests/` covers fixtures, parsing,
-manifest/path sanitization, catalogs, cache location, subprocess arguments, and HTTP
-failure behavior. `public/demo/` contains versioned synthetic fixtures. Generated
-builds, dependencies, real datasets, secrets, and private mesh/field exports are
-excluded by the committed .gitignore.
+`src/main.js` starts the dashboard and `src/workbench.js` starts the linked
+surface viewer. Their browser modules live in `src/lib/`. The preview server
+and synthetic mesh generator live in `scripts/`. The adapter in `scripts/lib/`
+builds the external display command. The tests in `tests/` cover both browser and server
+contracts.
+
+The development server reads the seven synthetic files in `public/demo/`.
+Keep private inputs outside the checkout. The production build generates
+these examples from the parametric model instead of copying `public/`.
 
 ## Linked surface workbench
 
