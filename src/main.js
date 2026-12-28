@@ -85,6 +85,8 @@ const LAZY_SOURCE_MESH_ENDPOINT = "api/source-mesh";
 const LAZY_CONFORMAL_SPHERE_ENDPOINT = "api/conformal-sphere";
 const LOCAL_CONFORMAL_ENDPOINT = "api/conformal-sphere-upload";
 const SOURCE_DATASET_KEY = "aorta-dataset";
+const isDemo = (scan) => scan?.scan_type === "demo_no_patient_data";
+const DEMO_DESCRIPTION = "The tube and its spherical projection share vertex indices. The fields are synthetic examples in arbitrary units.";
 const CURRENT_SPHERE_SCHEMA_VERSION = "canonical-sphere.display.v2";
 const CURRENT_SPHERE_QUALITY_SCHEMA_VERSION = "canonical-sphere.quality.v1";
 const CURRENT_SPHERE_PIPELINE_FAMILY = "sphere-mapping-pipeline";
@@ -184,7 +186,7 @@ const state = {
   selectedProbeBarycentric: null,
   lastDragAt: 0,
   loadingFrame: null,
-  localUpload: { scan: null, status: "Uploads render the surface first. The canonical sphere map is generated on demand." },
+  localUpload: { scan: null, status: "STL uploads show the surface. A sphere requires a configured display adapter." },
   mesh: { angle: 0, pitch: DEFAULT_CAMERA_PITCH, zoom: 1, opacity: 0.88, dragging: false, moved: false, lastX: 0, lastY: 0 },
   sphere: { angle: 0, pitch: DEFAULT_CAMERA_PITCH, zoom: 1, opacity: 0.88, dragging: false, moved: false, lastX: 0, lastY: 0 },
   dossierOpen: false,
@@ -249,6 +251,19 @@ async function init() {
     peerDistances
   );
   data.patientCatalog = annotatePatients(aortaCatalog.patients ?? [], data.scans);
+  data.demoOnly = data.scans.length > 0 && data.scans.every(isDemo);
+  if (data.demoOnly) {
+    document.querySelector('label[for="patientSearch"]').textContent = "Example";
+    elements.patientSearch.placeholder = "Example ID";
+    elements.patientSearch.closest("section").setAttribute("aria-label", "Example search");
+    elements.patientResults.setAttribute("aria-label", "Examples");
+    elements.patientClear.setAttribute("aria-label", "Clear example search");
+    const group = elements.lensControl.closest("section");
+    group.querySelector("span").textContent = "Examples";
+    group.setAttribute("aria-label", "Examples");
+    elements.lensControl.setAttribute("aria-label", "Examples");
+    document.getElementById("contextTitle").textContent = "About the example";
+  }
   data.patients = patientManifest.patients ?? [];
   data.pairs = pairManifest.pairs ?? [];
   data.qcSummary = qcSummary;
@@ -257,6 +272,7 @@ async function init() {
   refreshGlobalFieldScales();
 
   state.selectedScanId = initialScanId();
+  resetCameras();
   state.selectedPatientId = selectedScan()?.patient_id ?? null;
   state.patientQuery = state.selectedPatientId ?? "";
 
@@ -638,12 +654,12 @@ function renderControls() {
   renderFieldControls();
   renderUploadStatus();
   for (const button of elements.meshViewControl.querySelectorAll("button[data-view]")) {
-    const disabled = button.dataset.view === "compare_ct" && scan?.scan_type === "local_upload";
+    const disabled = button.dataset.view === "compare_ct" && (isDemo(scan) || scan?.scan_type === "local_upload");
     const active = button.dataset.view === state.viewKey;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
     button.disabled = disabled;
-    button.title = disabled ? "Sequence mode needs a cataloged patient path; local STL uploads render as single meshes." : "";
+    button.title = disabled ? "Sequence mode requires a cataloged series of scans." : "";
   }
 }
 
@@ -661,6 +677,8 @@ function renderUploadStatus() {
 
 function artifactState(scan, artifactKey = "mesh") {
   const artifact = displayArtifactState(scan, artifactKey);
+  // Converting the indexed demo mesh to STL would break the shared vertex order.
+  if (isDemo(scan) && artifact.status === "synthetic_fixture") return artifact;
   if (artifactKey === "mesh" && lazySourceMeshAvailable(scan, artifact)) {
     return lazySourceMeshState(scan, artifact);
   }
@@ -766,7 +784,8 @@ function statusChip(text, tone = "neutral") {
 }
 
 function renderLensControls() {
-  elements.lensControl.replaceChildren(...LENSES.map(([key, label]) => {
+  const lenses = data.demoOnly ? LENSES.slice(0, 1) : LENSES;
+  elements.lensControl.replaceChildren(...lenses.map(([key, label]) => {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.lens = key;
@@ -786,7 +805,7 @@ function renderFieldControls() {
     state.channelKey = available.includes("radius") ? "radius" : available[0];
   }
   elements.fieldControl.replaceChildren(...CHANNELS.map(([key, label]) => {
-    const meta = fieldChannelMeta(key);
+    const meta = fieldChannelMeta(key, scan);
     const fieldState = byChannel.get(key) ?? {
       channelKey: key,
       displayable: false,
@@ -817,7 +836,7 @@ function renderPatientResults() {
   elements.patientResults.hidden = !state.searchOpen;
   const results = patientSearchResults(state.patientQuery, 10);
   if (!results.length) {
-    elements.patientResults.replaceChildren(emptyState("No matching patient."));
+    elements.patientResults.replaceChildren(emptyState(data.demoOnly ? "No matching example." : "No matching patient."));
     return;
   }
   elements.patientResults.replaceChildren(...results.map((patient) => {
@@ -830,10 +849,11 @@ function renderPatientResults() {
     button.innerHTML = `
       <span>
         <strong>${patient.patient_id}</strong>
-        <em>${patient.external_label_summary} - ${patient.real_scan_count} CT</em>
+        <em>${patient.is_demo ? "Synthetic example" : `${patient.external_label_summary} - ${patient.real_scan_count} CT`}</em>
       </span>
       <i>${realReady || "source"} mesh${sphereReady ? ` / ${sphereReady} sphere map${sphereReady === 1 ? "" : "s"}` : ""}</i>
     `;
+    if (patient.is_demo) button.querySelector("i").remove();
     button.addEventListener("click", () => selectPatient(patient.patient_id));
     return button;
   }));
@@ -868,7 +888,8 @@ function renderSphere() {
   const scan = selectedScan();
   const canvas = prepareCanvas(elements.sphereCanvas);
   drawGrid(canvas.ctx, canvas.width, canvas.height);
-  elements.sphereTitle.textContent = state.viewKey === "compare_ct" ? "Canonical sphere sequence" : `Canonical sphere ${historyStopLabel(scan)}`;
+  elements.sphereTitle.textContent = isDemo(scan) ? "Synthetic spherical projection"
+    : state.viewKey === "compare_ct" ? "Canonical sphere sequence" : `Canonical sphere ${historyStopLabel(scan)}`;
   if (state.viewKey === "compare_ct") {
     renderSequenceCanvas(canvas, "sphere");
     return;
@@ -1036,7 +1057,8 @@ function renderFrameSelector() {
   if (!scan || stops.length < 2) {
     const empty = document.createElement("div");
     empty.className = "frame-shelf frame-shelf-empty";
-    empty.textContent = scan ? "Temporal path pending for this patient" : "Select a patient";
+    empty.textContent = isDemo(scan) ? "Synthetic example · no patient data"
+      : scan ? "Temporal path pending for this patient" : "Select a patient";
     elements.temporalDial.replaceChildren(empty);
     return;
   }
@@ -1411,6 +1433,17 @@ function sphereReadinessText(stops, { compact = false } = {}) {
 
 function renderContext() {
   const scan = selectedScan();
+  if (isDemo(scan)) {
+    elements.contextMeta.textContent = "Synthetic example";
+    const rail = document.createElement("div");
+    rail.className = "context-rail";
+    const note = document.createElement("section");
+    note.className = "path-summary";
+    note.textContent = DEMO_DESCRIPTION;
+    rail.append(note);
+    elements.contextPanel.replaceChildren(rail);
+    return;
+  }
   const stops = patientStops(scan?.patient_id);
   const readyMesh = stops.filter((stop) => artifactState(stop, "mesh").displayable).length;
   const readySphere = stops.filter((stop) => artifactState(stop, "sphere").displayable).length;
@@ -1492,7 +1525,11 @@ function renderDossier() {
   const probe = selectedSurfaceProbeSummary(scan);
   elements.dossierTitle.textContent = scanHeading(scan);
   elements.dossierToggle.setAttribute("aria-expanded", String(state.dossierOpen));
-  const rows = [
+  const rows = isDemo(scan) ? [
+    ["Example", scan.label],
+    ["Mesh", compactCounts(scan, meshCache.get(mesh.path)?.mesh)],
+    ["Sphere frame", sphereFrameSummary(scan)]
+  ] : [
     ["Patient", scan.patient_id],
     ["Scan", historyStopLabel(scan)],
     ["Label", scan.external_label_name ?? scan.pathology_status ?? "missing"],
@@ -1514,7 +1551,7 @@ function renderDossier() {
     return [dt, dd];
   }));
   const claim = document.createElement("p");
-  claim.textContent = scan.claim_boundary ?? "Local aorta dataset row; exploratory visualization only.";
+  claim.textContent = isDemo(scan) ? DEMO_DESCRIPTION : scan.claim_boundary ?? "Local aorta dataset row; exploratory visualization only.";
   elements.claimBoundary.replaceChildren(claim);
 }
 
@@ -1549,6 +1586,11 @@ function renderWarnings() {
 }
 
 function renderMethods() {
+  if (isDemo(selectedScan())) {
+    elements.methodLead.textContent = DEMO_DESCRIPTION;
+    elements.methodCards.replaceChildren();
+    return;
+  }
   elements.methodLead.textContent =
     `Catalog source: ${data.scans.length.toLocaleString()} aorta rows and ${data.labels?.row_count ?? 0} label rows. Spherical displays come from archived artifacts or a configured adapter. The coordinate construction and available fields depend on the displayed artifact.`;
   const keys = unique([state.channelKey, sphereDiagnosticsKey(selectedScan())]);
@@ -1710,7 +1752,7 @@ function clearLocalUpload() {
   if (scan?.mesh_display_path) {
     meshCache.delete(scan.mesh_display_path);
   }
-  state.localUpload = { scan: null, status: "Uploads render the surface first. The canonical sphere map is generated on demand." };
+  state.localUpload = { scan: null, status: "STL uploads show the surface. A sphere requires a configured display adapter." };
   if (scan?.scan_id === state.selectedScanId) {
     state.selectedScanId = initialScanId();
     state.selectedPatientId = selectedScan()?.patient_id ?? null;
@@ -1876,7 +1918,7 @@ function patientStops(patientId) {
 }
 
 function normalizeViewState(scan) {
-  if (scan?.scan_type === "local_upload" && state.viewKey === "compare_ct") {
+  if ((isDemo(scan) || scan?.scan_type === "local_upload") && state.viewKey === "compare_ct") {
     state.viewKey = "single";
   }
 }
@@ -1908,7 +1950,7 @@ function representativeInteriorStop(stops, selected) {
 function patientSearchResults(query, limit) {
   const normalized = String(query ?? "").trim().toUpperCase();
   return data.patientCatalog
-    .filter((patient) => patient.real_scan_count > 0 && patientMatchesLens(patient))
+    .filter((patient) => patientMatchesLens(patient))
     .map((patient) => {
       const id = String(patient.patient_id).toUpperCase();
       const starts = normalized && id.startsWith(normalized);
@@ -1925,6 +1967,8 @@ function patientSearchResults(query, limit) {
 
 function patientMatchesLens(patient, lensKey = state.lensKey) {
   if (!patient) return false;
+  if (patient.is_demo) return lensKey === "all";
+  if (!patient.real_scan_count) return false;
   if (lensKey === "healthy") return patient.pathology_status === "healthy" || patient.external_labels?.includes(0);
   if (lensKey === "grade1") return patient.external_labels?.includes(1);
   if (lensKey === "grade2") return patient.external_labels?.includes(2);
@@ -1935,7 +1979,7 @@ function patientMatchesLens(patient, lensKey = state.lensKey) {
 }
 
 function lensCount(lensKey) {
-  return data.patientCatalog.filter((patient) => patient.real_scan_count > 0 && patientMatchesLens(patient, lensKey)).length;
+  return data.patientCatalog.filter((patient) => patientMatchesLens(patient, lensKey)).length;
 }
 
 function nearestPeerRows(scan, limit) {
@@ -2030,7 +2074,7 @@ function sphereFieldPayload(mesh, scan = selectedScan(), scaleOverride = null) {
   const values = mesh?.fields?.[key];
   if (!Array.isArray(values) || values.length !== mesh.vertices.length / 3) return null;
   const scale = scaleOverride ?? fieldDisplayScale(key, values, scan, mesh);
-  const meta = fieldChannelMeta(key);
+  const meta = fieldChannelMeta(key, scan);
   return {
     values,
     channelKey: key,
@@ -2059,7 +2103,7 @@ function probeContextMesh(scan, artifactKey, renderMesh, probe = activeProbe()) 
   if (artifactKey === "sphere") {
     const meshArtifact = artifactState(scan, "mesh");
     const cached = meshArtifact.path ? meshCache.get(meshArtifact.path) : null;
-    if (cached?.status === "ready" && sameMeshTopology(cached.mesh, renderMesh)) return cached.mesh;
+    if (cached?.status === "ready" && sameMeshTopology(cached.mesh, renderMesh, scan)) return cached.mesh;
     return null;
   }
   return renderMesh;
@@ -2071,9 +2115,14 @@ function compatibleProbeContext(scan, artifactKey, renderMesh, probe = activePro
   return surfaceProbeContext(contextMesh, probe);
 }
 
-function sameMeshTopology(a, b) {
+function sameMeshTopology(a, b, scan) {
   if (!a?.vertices?.length || !b?.vertices?.length || !a?.faces?.length || !b?.faces?.length) return false;
   if (a.vertices.length !== b.vertices.length || a.faces.length !== b.faces.length) return false;
+  if (isDemo(scan)) {
+    return b._dashboard?.cache_status === "bundled_demo"
+      && a.case_id === scan.case_id && b.case_id === scan.case_id
+      && a.faces.every((index, i) => index === b.faces[i]);
+  }
   return sameSourceIdentity(a, b);
 }
 
@@ -2290,7 +2339,7 @@ function refreshGlobalFieldScales() {
 
 function globalFieldScale(key) {
   const stats = data.scans
-    .filter((scan) => scan?.scan_type !== "local_upload")
+    .filter((scan) => scan?.scan_type !== "local_upload" && !isDemo(scan))
     .filter((scan) => sphereCatalogMetadataIsCurrent(scan))
     .map((scan) => scan?.field_stats?.[key])
     .filter(fieldStatsHaveDisplayQuantiles);
@@ -2298,7 +2347,7 @@ function globalFieldScale(key) {
 }
 
 function fieldDisplayScale(key, values, scan, mesh) {
-  const globalScale = scan?.scan_type === "local_upload" ? null : data.fieldScales.get(key);
+  const globalScale = scan?.scan_type === "local_upload" || isDemo(scan) ? null : data.fieldScales.get(key);
   if (globalScale && (globalScale.denominator ?? 0) >= MIN_GLOBAL_SCALE_ARTIFACTS) return globalScale;
 
   const meshStats = mesh?.field_stats?.[key];
@@ -2524,8 +2573,8 @@ function finiteObjectNumbers(object, keys) {
   return Boolean(object && keys.every((key) => Number.isFinite(object[key])));
 }
 
-function fieldChannelMeta(key) {
-  return FIELD_CHANNEL_META.get(key) ?? {
+function fieldChannelMeta(key, scan = null) {
+  const meta = FIELD_CHANNEL_META.get(key) ?? {
     key,
     label: labelFor(CHANNELS, key),
     unit: "unitless",
@@ -2533,6 +2582,7 @@ function fieldChannelMeta(key) {
     signed: false,
     scaleLabel: "local display scale"
   };
+  return isDemo(scan) ? { ...meta, unit: "arbitrary units", formula: "synthetic", scaleLabel: "demo scale" } : meta;
 }
 
 function quantileSorted(sorted, q) {
@@ -3987,10 +4037,12 @@ function wrapAngle(radians) {
 }
 
 function resetCameras() {
-  state.mesh.angle = 0;
+  // The example tubes run along z. Start from the side to show the bend.
+  const angle = isDemo(selectedScan()) ? 1.25 : 0;
+  state.mesh.angle = angle;
   state.mesh.pitch = DEFAULT_CAMERA_PITCH;
   state.mesh.zoom = 1;
-  state.sphere.angle = 0;
+  state.sphere.angle = angle;
   state.sphere.pitch = DEFAULT_CAMERA_PITCH;
   state.sphere.zoom = 1;
 }
@@ -4019,7 +4071,7 @@ function normalizeScan(scan) {
     sphere_source_path: scan.sphere_source_path ?? scan.source_uri ?? scan.mesh_path ?? null,
     sphere_display_support: scan.sphere_display_support ?? scan.artifact_status?.sphere?.display_support ?? null,
     sphere_field_names: fields,
-    comparability_universes: scan.comparability_universes?.length ? scan.comparability_universes : comparabilityUniverses(scan),
+    comparability_universes: isDemo(scan) ? [] : scan.comparability_universes?.length ? scan.comparability_universes : comparabilityUniverses(scan),
     artifact_status: {
       source: {
         status: scan.source_uri || scan.mesh_path ? "source_mesh_ready" : "missing_source",
@@ -4192,7 +4244,7 @@ function renderFieldLegend(container, scan, field, mesh) {
     container.textContent = `${scanHeading(scan)} - field unavailable`;
     return;
   }
-  const meta = fieldChannelMeta(field.channelKey);
+  const meta = fieldChannelMeta(field.channelKey, scan);
   const card = document.createElement("div");
   card.className = "field-legend";
 
@@ -4220,7 +4272,8 @@ function renderFieldLegend(container, scan, field, mesh) {
   const boundaryNote = meta.boundarySensitive
     ? " Values near the open ends can be sensitive to the numerical closure used to build the map."
     : "";
-  note.textContent = `${fieldExplanation(meta, field)} Histogram bars show vertices from this original aorta surface, not a population histogram and not the virtual closure.${boundaryNote} The color scale is ${scaleScopeText(field.scale)}.`;
+  note.textContent = isDemo(scan) ? DEMO_DESCRIPTION
+    : `${fieldExplanation(meta, field)} Histogram bars show vertices from this original aorta surface, not a population histogram and not the virtual closure.${boundaryNote} The color scale is ${scaleScopeText(field.scale)}.`;
 
   card.append(header, svg, ticks, note);
   container.append(card);
@@ -4237,7 +4290,7 @@ function renderSequenceFieldLegend(container, scan, field, mesh, statusText) {
     container.append(card);
     return;
   }
-  const meta = fieldChannelMeta(field.channelKey);
+  const meta = fieldChannelMeta(field.channelKey, scan);
   const header = document.createElement("div");
   header.className = "field-legend-header";
   const title = document.createElement("strong");
@@ -4406,7 +4459,7 @@ function legendValueAt(scale, t) {
 
 function fieldLegendText(key, scale = null) {
   if (!key) return "field unavailable";
-  const meta = fieldChannelMeta(key);
+  const meta = fieldChannelMeta(key, selectedScan());
   const range = scale ? ` ${formatScaleRange(scale, meta)}` : "";
   const scope = scale ? scaleScopeText(scale) : meta.scaleLabel;
   const direction = meta.signed || scale?.visualMode === "magnitude"
@@ -4450,6 +4503,7 @@ function formatScaleNumber(value) {
 }
 
 function sphereQualityCaption(scan, mesh) {
+  if (isDemo(scan)) return "Illustrative fields · synthetic geometry";
   const quality = mesh?.quality ?? {};
   const mobiusResidual = qualityMetric(quality, "mobius_center_of_mass_norm");
   const orientationC21 = qualityMetric(quality, "orientation_c21_rel");
@@ -4509,6 +4563,7 @@ function historyStopLabel(scan) {
 
 function frameButtonLabel(scan) {
   if (!scan) return "Missing";
+  if (isDemo(scan)) return "Demo";
   if (scan.scan_type === "local_upload") return "Upload";
   if (scan.scan_type === "fea_synthetic") return `FEA ${scan.fea_frame ?? ""}`.trim();
   if (Number.isFinite(Number(scan.scan_number))) return `CT ${Number(scan.scan_number)}`;
@@ -4521,12 +4576,14 @@ function compactFrameLabel(scan) {
 }
 
 function scanKindPhrase(scan) {
+  if (isDemo(scan)) return "synthetic example";
   const parts = scanLabelParts(scan);
   return parts.kind === "synthetic" ? "synthetic FEA state" : parts.kind === "local" ? "local mesh upload" : "real CT scan";
 }
 
 function scanLabelParts(scan) {
   if (!scan) return { main: "Missing", detail: "none", kind: "missing" };
+  if (isDemo(scan)) return { main: "Demo", detail: "synthetic", kind: "synthetic" };
   if (scan.scan_type === "local_upload") return { main: "Upload", detail: "local", kind: "local" };
   if (scan.scan_type === "fea_synthetic") {
     const frame = scan.fea_frame ?? "";

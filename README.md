@@ -25,6 +25,10 @@ and synthetic mesh generator live in `scripts/`. The adapter in `scripts/lib/`
 builds the external display command. The tests in `tests/` cover both browser and server
 contracts.
 
+The preview opens three synthetic tubes and their radial projections. The
+linked views share vertex indices. The five example fields illustrate the
+controls and carry no clinical interpretation. No adapter is needed for them.
+
 The development server reads the seven synthetic files in `public/demo/`.
 Keep private inputs outside the checkout. The production build generates
 these examples from the parametric model instead of copying `public/`.
@@ -112,9 +116,12 @@ does not manufacture missing curvature/Jacobian fields from map coordinates.
 ```
 
 Keep real manifests external. Relative paths resolve from their manifest directory.
-Client catalogs use sanitized API URLs/sentinels. `scan_id` defaults to `case_id`;
-patient metadata, if present, remains separate from scan identity. Set
-`AORTA_DASHBOARD_CACHE` to an external directory; repository-local caches are rejected.
+Client catalogs use sanitized API URLs/sentinels. `scan_id` defaults to `case_id`.
+Each effective scan ID must be unique. The preview checks that a supplied
+display agrees with the requested scan and any available source digest.
+Without a digest, matching labels and array shapes cannot prove that the display
+came from the same mesh. Patient metadata remains separate from scan identity. Set
+`AORTA_DASHBOARD_CACHE` to an external directory. The server rejects repository-local caches.
 
 The API supports dataset manifests, source meshes, conformal-sphere displays,
 uploads, and dynamic `/static/data/` catalogs. The archived schema's field/layout

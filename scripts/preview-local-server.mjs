@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
+import { validateDisplayMesh } from "../src/lib/aorta-dashboard/analysis.js";
 import { buildDisplayAdapterCommand } from "./lib/display-command.mjs";
 export { splitArgs } from "./lib/display-command.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -45,6 +46,7 @@ const REQUIRED_PACKAGE_FIELD_NAMES = [
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_ROOT = resolve(SCRIPT_DIR, "..");
 const DEFAULT_MANIFEST_PATH = join(DASHBOARD_ROOT, "public/demo/dataset-manifest.json");
+const DEMO_FIELDS = ["radius", "inverse_density", "forward_jacobian", "conformal_factor", "mean_curvature"];
 const DEFAULT_CACHE_ROOT = join(homedir(), ".cache/aorta-dashboard");
 const HOST = process.env.HOST || "127.0.0.1";
 const DEFAULT_PORT = Number(process.env.PORT || 4173);
@@ -259,7 +261,7 @@ async function serveConformalSphereUpload(request, response, env) {
   await runConformalSphereCli({ sourcePath, outputPath, caseId: uploadId, env, cacheRoot, sourceSha });
   const artifact = adaptConformalSphereArtifact(JSON.parse(await readFile(outputPath, "utf8")), {
     caseId: uploadId,
-    scanId: uploadId
+    scanId: uploadId, sourcePath, sourceSha
   });
   assertCurrentPackageArtifact(artifact, uploadId);
   sendJson(response, 200, {
@@ -268,7 +270,7 @@ async function serveConformalSphereUpload(request, response, env) {
     _dashboard: {
       case_id: uploadId,
       cache_status: "generated",
-      artifact_cache_path: outputPath
+      artifact_cache_path: null
     }
   });
 }
@@ -276,7 +278,7 @@ async function serveConformalSphereUpload(request, response, env) {
 /**
  * Load an admitted case display or obtain it from the configured external adapter.
  * A usable manifest artifact may be reused. Generation writes the external cache
- * and may launch a subprocess; in-flight work is shared by case ID. The current
+ * and may launch a subprocess. Only requests for the same cached display share work. The current
  * map command alone cannot supply the archived display contract.
  * @param {string} caseId Exact manifest case identity.
  * @param {Object} [env=process.env] Local dataset/cache/adapter configuration.
@@ -306,6 +308,14 @@ function registeredChartError(details = {}) {
     "This mesh uses a registered spherical chart. Open it in the Surface Workbench.", details);
 }
 
+function isBundledFixture(item, manifestPath) {
+  return manifestPath === DEFAULT_MANIFEST_PATH
+    && item.source?.kind === "synthetic_fixture" && !item.source.path
+    && /^demo-aorta-00[123]$/.test(item.case_id)
+    && item.mesh_display_path === `/demo/display-meshes/${item.case_id}.json`
+    && item.sphere_display_path === `/demo/spheres/${item.case_id}.json`;
+}
+
 async function conformalSphereForManifestItem(item, context, env) {
   const caseId = item.case_id;
   const scanId = scanIdForCase(item);
@@ -319,12 +329,27 @@ async function conformalSphereForManifestItem(item, context, env) {
       throw registeredChartError({ case_id: caseId });
     }
   }
-  let manifestArtifact = null;
   if (item.sphere_display_path) {
     const spherePath = resolveManifestDataPath(item.sphere_display_path, context.manifestDir);
     const rawArtifact = JSON.parse(await readFile(spherePath, "utf8"));
-    const artifact = adaptConformalSphereArtifact(rawArtifact, { caseId, scanId });
-    if (sphereArtifactMatchesCurrentPackage(rawArtifact)) {
+    const sourcePath = resolveSourcePath(item, context.manifestDir);
+    const readable = sourcePath && await readableFile(sourcePath);
+    const actualSha = readable ? await sha256File(sourcePath) : null;
+    checkSourceDigests(actualSha, item.source_sha256, item.source?.sha256);
+    const artifact = adaptConformalSphereArtifact(rawArtifact, {
+      caseId, scanId, sourcePath: readable ? sourcePath : null,
+      sourceSha: actualSha ?? item.source_sha256 ?? item.source?.sha256
+    });
+    if (isBundledFixture(item, context.manifestPath)) {
+      if (rawArtifact.case_id !== caseId || rawArtifact.schema_version !== SPHERE_SCHEMA_VERSION
+          || rawArtifact.pipeline_family !== "synthetic_demo_fixture" || !rawArtifact.quality?.synthetic_fixture) {
+        throw new HttpError(422, "invalid_demo", "The synthetic sphere does not match its demonstration case.");
+      }
+      return attachDashboardMetadata(artifact, { caseId, scanId, cacheStatus: "bundled_demo",
+        artifactPath: item.sphere_display_path });
+    }
+    if (rawArtifact?.schema_version === PIPELINE_DISPLAY_SCHEMA_VERSION || !sourceAvailableForLazyGeneration(item)) {
+      assertCurrentPackageArtifact(artifact, caseId);
       return attachDashboardMetadata(artifact, {
         caseId,
         scanId,
@@ -332,44 +357,63 @@ async function conformalSphereForManifestItem(item, context, env) {
         artifactPath: publicOrRelativePath(item.sphere_display_path)
       });
     }
-    manifestArtifact = artifact;
   }
-
-  if (!sourceAvailableForLazyGeneration(item) && manifestArtifact) {
-    return attachDashboardMetadata(manifestArtifact, {
-      caseId,
-      scanId,
-      cacheStatus: "manifest_artifact_reused",
-      artifactPath: publicOrRelativePath(item.sphere_display_path)
-    });
-  }
-
-  if (!generationJobs.has(caseId)) {
-    generationJobs.set(caseId, generateSphereForCase(item, context, env).finally(() => {
-      generationJobs.delete(caseId);
-    }));
-  }
-  return generationJobs.get(caseId);
+  return generateSphereForCase(item, context, env);
 }
 
-function sphereArtifactMatchesCurrentPackage(artifact) {
-  if (!artifact || typeof artifact !== "object") return false;
-  const fieldNames = new Set(Array.isArray(artifact.field_names)
-    ? artifact.field_names
-    : Object.keys(artifact.fields ?? {}));
-  return artifact.schema_version === PIPELINE_DISPLAY_SCHEMA_VERSION
-    && artifact.display_support === "physical_surface_only"
-    && artifact.virtual_closure_role === "numerical_parameterization_only"
-    && artifact.source_mesh_display?.index_basis === "package_physical_mesh"
-    && REQUIRED_PACKAGE_FIELD_NAMES.every((field) => fieldNames.has(field));
+function validPhysicalDisplay(artifact) {
+  const native = artifact?.source_mesh_display;
+  if (artifact?.schema_version !== PIPELINE_DISPLAY_SCHEMA_VERSION
+      || artifact.display_support !== "physical_surface_only"
+      || artifact.virtual_closure_role !== "numerical_parameterization_only"
+      || artifact.coordinate_frame !== PIPELINE_COORDINATE_FRAME
+      || native?.index_basis !== "package_physical_mesh"
+      || (artifact.index_basis != null && artifact.index_basis !== native.index_basis)
+      || (native.schema_version != null && native.schema_version !== "canonical-sphere.physical-mesh-display.v1")) {
+    return false;
+  }
+  try {
+    validateDisplayMesh(artifact);
+    validateDisplayMesh(native);
+  } catch {
+    return false;
+  }
+  const vertices = artifact.vertices.length / 3;
+  const faces = artifact.faces.length / 3;
+  if (native.vertices.length !== vertices * 3 || native.faces.length !== faces * 3
+      || !artifact.faces.every((index, i) => index === native.faces[i])) return false;
+  for (const mesh of [artifact, native]) {
+    if ((mesh.n_vertices_display != null && mesh.n_vertices_display !== vertices)
+        || (mesh.n_faces_display != null && mesh.n_faces_display !== faces)) return false;
+  }
+  for (let i = 0; i < artifact.vertices.length; i += 3) {
+    const v = artifact.vertices;
+    if (Math.abs(Math.hypot(v[i], v[i + 1], v[i + 2]) - 1) > 1e-5) return false;
+  }
+  // The archived exporter averages physical face measurements onto vertices.
+  const names = artifact.field_names;
+  if (!Array.isArray(names) || !REQUIRED_PACKAGE_FIELD_NAMES.every(name => names.includes(name))) return false;
+  for (const name of names) {
+    const values = artifact.fields?.[name];
+    if (typeof name !== "string" || !Array.isArray(values)
+        || values.length !== vertices || !values.every(Number.isFinite)) return false;
+  }
+  if (!artifact.fields.physical_mask.every(value => value === 1)) return false;
+  for (const [name, count] of [["physical_vertex_mask", vertices], ["physical_face_mask", faces],
+                               ["interface_vertex_mask", vertices], ["interface_face_mask", faces]]) {
+    const mask = artifact[name];
+    if (mask !== undefined && (!Array.isArray(mask) || mask.length !== count
+        || !mask.every(value => typeof value === "boolean" && (value || name.startsWith("interface"))))) return false;
+  }
+  return true;
 }
 
 function assertCurrentPackageArtifact(artifact, caseId) {
-  if (sphereArtifactMatchesCurrentPackage(artifact)) return;
+  if (validPhysicalDisplay(artifact)) return;
   const fieldNames = new Set(Array.isArray(artifact?.field_names)
     ? artifact.field_names
     : Object.keys(artifact?.fields ?? {}));
-  const missingFields = REQUIRED_PACKAGE_FIELD_NAMES.filter((field) => !fieldNames.has(field));
+  const missingFields = REQUIRED_PACKAGE_FIELD_NAMES.filter(field => !fieldNames.has(field) || !Array.isArray(artifact?.fields?.[field]));
   throw new HttpError(
     422,
     "invalid_conformal_sphere_artifact",
@@ -393,33 +437,27 @@ async function generateSphereForCase(item, context, env) {
   const cacheRoot = resolveCacheRoot(env);
   const sourcePath = await sourcePathForLazyGeneration(item, context.manifestDir, cacheRoot);
   const sourceSha = await sha256File(sourcePath);
-  const fingerprint = generationFingerprint({ sourceSha, env });
-  const outputPath = join(cacheRoot, "spheres", `${safeCacheKey(item.case_id)}-${fingerprint.slice(0, 16)}.json`);
-  await mkdir(dirname(outputPath), { recursive: true });
-  if (await readableFile(outputPath)) {
-    const artifact = adaptConformalSphereArtifact(JSON.parse(await readFile(outputPath, "utf8")), {
-      caseId: item.case_id,
-      scanId: scanIdForCase(item)
-    });
-    assertCurrentPackageArtifact(artifact, item.case_id);
-    return attachDashboardMetadata(artifact, {
-      caseId: item.case_id,
-      scanId: scanIdForCase(item),
-      cacheStatus: "cache_hit",
-      artifactPath: outputPath
-    });
+  if (item.source?.path) checkSourceDigests(sourceSha, item.source_sha256, item.source.sha256);
+  const caseId = item.case_id;
+  const scanId = scanIdForCase(item);
+  const fingerprint = generationFingerprint({ sourceSha, env, caseId, scanId, sourcePath });
+  const outputPath = join(cacheRoot, "spheres", `${safeCacheKey(caseId)}-${fingerprint.slice(0, 16)}.json`);
+  if (!generationJobs.has(outputPath)) {
+    const job = readOrGenerateDisplay({ sourcePath, outputPath, caseId, scanId, env, cacheRoot, sourceSha });
+    generationJobs.set(outputPath, job.finally(() => generationJobs.delete(outputPath)));
   }
-  await runConformalSphereCli({ sourcePath, outputPath, caseId: item.case_id, env, cacheRoot, sourceSha });
-  const artifact = adaptConformalSphereArtifact(JSON.parse(await readFile(outputPath, "utf8")), {
-    caseId: item.case_id,
-    scanId: scanIdForCase(item)
-  });
-  assertCurrentPackageArtifact(artifact, item.case_id);
+  return generationJobs.get(outputPath);
+}
+
+async function readOrGenerateDisplay(options) {
+  const { sourcePath, outputPath, caseId, scanId, sourceSha } = options;
+  const cached = await readableFile(outputPath);
+  if (!cached) await runConformalSphereCli(options);
+  const raw = JSON.parse(await readFile(outputPath, "utf8"));
+  const artifact = adaptConformalSphereArtifact(raw, { caseId, scanId, sourcePath, sourceSha });
+  assertCurrentPackageArtifact(artifact, caseId);
   return attachDashboardMetadata(artifact, {
-    caseId: item.case_id,
-    scanId: scanIdForCase(item),
-    cacheStatus: "generated",
-    artifactPath: outputPath
+    caseId, scanId, cacheStatus: cached ? "cache_hit" : "generated", artifactPath: outputPath
   });
 }
 
@@ -432,8 +470,9 @@ async function sourcePathForLazyGeneration(item, manifestDir, cacheRoot) {
   }
   const sourceDir = join(cacheRoot, "sources");
   await mkdir(sourceDir, { recursive: true });
-  const generatedPath = join(sourceDir, `${safeCacheKey(item.case_id)}.stl`);
-  await writeFile(generatedPath, displayMeshToAsciiStl(displayMesh, item.source?.filename ?? `${item.case_id}.stl`));
+  const text = displayMeshToAsciiStl(displayMesh, item.source?.filename ?? `${item.case_id}.stl`);
+  const generatedPath = join(sourceDir, `${safeCacheKey(item.case_id)}-${sha256Text(text).slice(0, 16)}.stl`);
+  if (!await readableFile(generatedPath)) await writeFile(generatedPath, text);
   return generatedPath;
 }
 
@@ -488,8 +527,10 @@ async function loadLocalMeshRootManifest(root) {
     roots: [rootPath],
     total_stl_files: scans.length
   });
+  const manifest = localCatalogToManifest(catalog, rootPath);
+  validateManifest(manifest, rootPath);
   return {
-    manifest: localCatalogToManifest(catalog, rootPath),
+    manifest,
     manifestPath: rootPath,
     manifestDir: rootPath
   };
@@ -693,7 +734,7 @@ export function sanitizeManifestForClient(manifest) {
 
 async function serveMatureStaticCatalog(pathname, response, env) {
   const context = await loadDatasetManifest({ env });
-  const catalogs = buildMatureStaticCatalogs(context.manifest);
+  const catalogs = buildMatureStaticCatalogs(context.manifest, context.manifestPath);
   const filename = basename(pathname);
   sendJson(response, 200, catalogs[filename]);
 }
@@ -704,10 +745,12 @@ async function serveMatureStaticCatalog(pathname, response, env) {
  * selected metadata sanitization. No source mesh is read. Counts describe catalog
  * rows; reviewers remain responsible for the privacy of arbitrary supplied text.
  * @param {Object} manifest Server-side dataset manifest.
+ * @param {string} [manifestPath] Resolved server path used to recognize the bundled demonstration.
  * @returns {Object} Catalog payloads keyed by the static JSON filenames.
  */
-export function buildMatureStaticCatalogs(manifest) {
-  const scans = (manifest.cases ?? []).map(matureScanRow);
+export function buildMatureStaticCatalogs(manifest, manifestPath) {
+  const scans = (manifest.cases ?? []).map((item) => matureScanRow(item, isBundledFixture(item, manifestPath)));
+  const labeledScans = scans.filter((scan) => !scan.is_demo);
   const patients = maturePatientRows(scans);
   const dataset = {
     id: manifest.dataset?.id ?? "aorta-dashboard",
@@ -786,8 +829,8 @@ export function buildMatureStaticCatalogs(manifest) {
     },
     "aorta_labels.json": {
       ...envelope,
-      row_count: scans.length,
-      rows: scans.map((scan) => ({
+      row_count: labeledScans.length,
+      rows: labeledScans.map((scan) => ({
         scan_key: `${scan.patient_id}_${scan.scan_number ?? 1}`.toUpperCase(),
         scan_id: scan.scan_id,
         patient_id: scan.patient_id,
@@ -797,7 +840,7 @@ export function buildMatureStaticCatalogs(manifest) {
         is_demo: scan.is_demo,
         patient_data_status: scan.patient_data_status
       })),
-      labels: scans.map((scan) => ({
+      labels: labeledScans.map((scan) => ({
         scan_id: scan.scan_id,
         patient_id: scan.patient_id,
         label: scan.label,
@@ -820,7 +863,7 @@ export function buildMatureStaticCatalogs(manifest) {
   };
 }
 
-function matureScanRow(item) {
+function matureScanRow(item, bundled) {
   const scanId = scanIdForCase(item);
   const caseId = item.case_id;
   const metadata = item.metadata && typeof item.metadata === "object" ? item.metadata : {};
@@ -829,15 +872,28 @@ function matureScanRow(item) {
   const sourceAvailable = Boolean(item.source?.path || item.source?.display_mesh_path || item.mesh_display_path);
   const isDemo = isDemoCase(item);
   const encodedScanId = encodeURIComponent(scanId);
-  const scanType = stringOrNull(item.scan_type) ?? stringOrNull(metadata.scan_type) ?? "real_ct";
-  const dataRole = stringOrNull(item.data_role)
-    ?? stringOrNull(metadata.data_role)
-    ?? (isDemo ? "demo_no_patient_data" : scanType);
+  const declaredRole = stringOrNull(item.data_role) ?? stringOrNull(metadata.data_role);
+  const inferredType = declaredRole?.includes("synthetic") ? declaredRole : "real_ct";
+  const scanType = isDemo ? "demo_no_patient_data"
+    : stringOrNull(item.scan_type) ?? stringOrNull(metadata.scan_type) ?? inferredType;
+  const dataRole = declaredRole ?? scanType;
   const scanNumber = Number.isFinite(Number(item.scan_number ?? metadata.scan_number))
     ? Number(item.scan_number ?? metadata.scan_number)
     : 1;
   const displayMeshPath = publicClientPath(item.mesh_display_path ?? item.source?.display_mesh_path);
   const sourceSentinel = sourceAvailable ? `aorta-source://${encodedScanId}` : null;
+  const meshStatus = bundled ? "synthetic_fixture" : displayMeshPath ? "real_display_mesh" : sourceAvailable ? "source_mesh_only" : "missing_source";
+  const sphereUrl = `/api/conformal-sphere?scan_id=${encodedScanId}`;
+  const sphere = {
+    status: bundled ? "synthetic_fixture" : sourceAvailable ? "not_generated" : "missing_source",
+    path: bundled ? sphereUrl : null,
+    schema_version: bundled ? SPHERE_SCHEMA_VERSION : null,
+    quality_schema_version: bundled ? "aorta-dashboard.sphere-quality.public.v1" : null,
+    pipeline_family: bundled ? "synthetic_demo_fixture" : PIPELINE_PACKAGE_NAME,
+    coordinate_frame: bundled ? "synthetic_unit_sphere" : PIPELINE_COORDINATE_FRAME,
+    field_names: bundled ? DEMO_FIELDS : PACKAGE_FIELD_NAMES,
+    failure_reason: sourceAvailable ? null : "No source mesh is available for lazy canonicalization."
+  };
 
   return {
     scan_id: scanId,
@@ -862,23 +918,23 @@ function matureScanRow(item) {
     source_kind: item.source?.kind ?? null,
     source_filename: item.source?.filename ?? null,
     mesh_display_path: displayMeshPath,
-    mesh_display_status: displayMeshPath ? "real_display_mesh" : sourceAvailable ? "source_mesh_only" : "missing_source",
-    sphere_display_path: null,
-    sphere_display_status: sourceAvailable ? "not_generated" : "missing_source",
+    mesh_display_status: meshStatus,
+    sphere_display_path: sphere.path,
+    sphere_display_status: sphere.status,
     display_derivative_status: displayMeshPath ? "display_mesh_ready" : sourceAvailable ? "source_mesh_only" : "missing_source",
     source_mesh_url: `/api/source-mesh?scan_id=${encodedScanId}`,
-    conformal_sphere_url: `/api/conformal-sphere?scan_id=${encodedScanId}`,
-    sphere_url: `/api/conformal-sphere?scan_id=${encodedScanId}`,
-    pipeline_family: PIPELINE_PACKAGE_NAME,
-    sphere_pipeline_family: PIPELINE_PACKAGE_NAME,
-    sphere_schema_version: null,
-    sphere_quality_schema_version: null,
-    sphere_coordinate_frame: PIPELINE_COORDINATE_FRAME,
-    display_schema_version: PIPELINE_DISPLAY_SCHEMA_VERSION,
-    quality_schema_version: PIPELINE_QUALITY_SCHEMA_VERSION,
-    coordinate_frame: PIPELINE_COORDINATE_FRAME,
-    field_names: PACKAGE_FIELD_NAMES,
-    sphere_field_names: PACKAGE_FIELD_NAMES,
+    conformal_sphere_url: sphereUrl,
+    sphere_url: sphereUrl,
+    pipeline_family: sphere.pipeline_family,
+    sphere_pipeline_family: sphere.pipeline_family,
+    sphere_schema_version: sphere.schema_version,
+    sphere_quality_schema_version: sphere.quality_schema_version,
+    sphere_coordinate_frame: sphere.coordinate_frame,
+    display_schema_version: sphere.schema_version ?? PIPELINE_DISPLAY_SCHEMA_VERSION,
+    quality_schema_version: sphere.quality_schema_version ?? PIPELINE_QUALITY_SCHEMA_VERSION,
+    coordinate_frame: sphere.coordinate_frame,
+    field_names: sphere.field_names,
+    sphere_field_names: sphere.field_names,
     artifact_status: {
       source: {
         status: sourceAvailable ? "source_mesh_ready" : "missing_source",
@@ -886,21 +942,13 @@ function matureScanRow(item) {
         failure_reason: sourceAvailable ? null : "No source STL or display mesh is available for this row."
       },
       display_mesh: {
-        status: displayMeshPath ? "real_display_mesh" : sourceAvailable ? "source_mesh_only" : "missing_source",
+        status: meshStatus,
         path: displayMeshPath,
         failure_reason: sourceAvailable ? null : "No source STL or display mesh is available for this row."
       },
-      sphere: {
-        status: sourceAvailable ? "not_generated" : "missing_source",
-        path: null,
-        schema_version: null,
-        quality_schema_version: null,
-        pipeline_family: PIPELINE_PACKAGE_NAME,
-        coordinate_frame: PIPELINE_COORDINATE_FRAME,
-        field_names: PACKAGE_FIELD_NAMES,
-        failure_reason: sourceAvailable ? null : "No source mesh is available for lazy canonicalization."
-      }
+      sphere
     },
+    ...(isDemo && { synthetic_context: true, comparability_universes: [] }),
     is_demo: isDemo,
     demo_no_patient_data: isDemo,
     patient_data_status: isDemo
@@ -1011,6 +1059,7 @@ function validateManifest(manifest, manifestPath) {
     throw new HttpError(422, "invalid_manifest_cases", `${manifestPath} must contain a cases array.`);
   }
   const ids = new Set();
+  const scans = new Set();
   for (const item of manifest.cases) {
     if (!item?.case_id || typeof item.case_id !== "string") {
       throw new HttpError(422, "invalid_case_id", "Every case must have a string case_id.");
@@ -1019,6 +1068,11 @@ function validateManifest(manifest, manifestPath) {
       throw new HttpError(422, "duplicate_case_id", `Duplicate case_id ${item.case_id}.`);
     }
     ids.add(item.case_id);
+    const scan = scanIdForCase(item);
+    if (scans.has(scan)) {
+      throw new HttpError(422, "duplicate_scan_id", "Each scan_id must identify one case.");
+    }
+    scans.add(scan);
   }
 }
 
@@ -1037,7 +1091,7 @@ async function requestedCase(url, env) {
 }
 
 /**
- * Resolve case_id or scan_id from URL query parameters, preferring case_id.
+ * Resolve case_id or scan_id, requiring agreement when both are supplied.
  * scan_id defaults to a case's case_id when no scan label is declared.
  * @param {Object} manifest Validated manifest with cases.
  * @param {URL} url Parsed request URL.
@@ -1049,6 +1103,7 @@ export function getRequestedCase(manifest, url) {
   const scanId = url.searchParams.get("scan_id");
   if (caseId) {
     const item = getCase(manifest, caseId);
+    if (scanId && scanIdForCase(item) !== scanId) throw identityMismatch();
     return { item, caseId: item.case_id, scanId: scanIdForCase(item) };
   }
   if (scanId) {
@@ -1075,8 +1130,10 @@ function stringOrNull(value) {
 }
 
 function isDemoCase(item) {
-  const dataRole = String(item.metadata?.data_role ?? "");
-  return item.source?.kind === "synthetic_fixture" || dataRole.includes("synthetic") || dataRole.includes("demo_no_patient");
+  const role = String(item.data_role ?? item.metadata?.data_role ?? "");
+  return item.source?.kind === "synthetic_fixture"
+    || item.scan_type === "demo_no_patient_data"
+    || role.includes("demo_no_patient") || role === "synthetic_demo";
 }
 
 function resolveSourcePath(item, manifestDir) {
@@ -1202,6 +1259,7 @@ async function materializeDashboardSphereArtifact({ outputPath, outputDir, sourc
   }
   const artifact = sanitizeArtifact(JSON.parse(await readFile(sphereDisplayPath, "utf8")));
   if (sourceSha) {
+    checkSourceDigests(sourceSha, artifact.source_sha256, artifact.source_mesh_display?.source_sha256);
     artifact.source_sha256 = sourceSha;
     artifact.sha256 = artifact.sha256 ?? sourceSha;
     if (artifact.source_mesh_display && typeof artifact.source_mesh_display === "object") {
@@ -1231,8 +1289,9 @@ async function materializeDashboardSphereArtifact({ outputPath, outputDir, sourc
   await writeFile(outputPath, `${JSON.stringify(artifact, null, 2)}\n`);
 }
 
-function generationFingerprint({ sourceSha, env }) {
+function generationFingerprint({ sourceSha, env, caseId, scanId, sourcePath }) {
   return sha256Text(JSON.stringify({
+    caseId, scanId, sourcePath, interpreter: env.CONFORMAL_SPHERE_PYTHON ?? null,
     source_sha: sourceSha,
     dashboard_schema: SPHERE_SCHEMA_VERSION,
     dashboard_materializer: DASHBOARD_MATERIALIZER_VERSION,
@@ -1310,30 +1369,55 @@ function triangleNormal(a, b, c) {
   return normal.map((value) => Number((value / length).toFixed(8)));
 }
 
+function identityMismatch() {
+  return new HttpError(422, "scan_identity_mismatch",
+    "The requested scan, display and source mesh must describe the same input.");
+}
+
+function checkSourceDigests(...values) {
+  const claims = values.filter(value => value != null);
+  if (claims.some(value => typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value))
+      || new Set(claims.map(value => value.toLowerCase())).size > 1) throw identityMismatch();
+}
+
+function verifyDisplayIdentity(artifact, { caseId, scanId, sourcePath, sourceSha }) {
+  // The archived Python exporter used the original file stem as its case ID.
+  const stem = sourcePath && basename(sourcePath, extname(sourcePath));
+  const records = [artifact, artifact.metadata, artifact._dashboard, artifact.source_mesh_display].filter(Boolean);
+  for (const record of records) {
+    if (caseId && record.case_id != null && record.case_id !== caseId && record.case_id !== stem) {
+      throw identityMismatch();
+    }
+    if (scanId && record.scan_id != null && record.scan_id !== scanId) throw identityMismatch();
+  }
+  checkSourceDigests(sourceSha, ...records.map(record => record.source_sha256));
+}
+
 /**
  * Clone and normalize an archived display artifact for dashboard consumption.
  * Remove selected local source paths, fill absent display metadata/bounds and
- * compute field summaries. Existing metadata wins where declared. This operation
+ * compute field summaries. Reject conflicting scan or source identities. This operation
  * adds no missing physical field and proves neither coordinate-frame correctness
  * nor compatibility of current map output with the archived display schema.
  * @param {*} artifact Parsed display payload; nonobjects pass through.
- * @param {Object} [options] Optional caseId and scanId labels.
+ * @param {Object} [options] Catalog caseId, scanId and optional sourcePath and sourceSha.
  * @returns {*} Independent adapted object, or the unchanged primitive input.
  */
-export function adaptConformalSphereArtifact(artifact, { caseId, scanId = caseId } = {}) {
+export function adaptConformalSphereArtifact(artifact, { caseId, scanId = caseId, sourcePath, sourceSha } = {}) {
   const clone = sanitizeArtifact(artifact);
   if (!clone || typeof clone !== "object") return clone;
 
+  verifyDisplayIdentity(clone, { caseId, scanId, sourcePath, sourceSha });
   if (!clone.quality_schema_version) clone.quality_schema_version = PIPELINE_QUALITY_SCHEMA_VERSION;
   if (!clone.pipeline_family) clone.pipeline_family = PIPELINE_PACKAGE_NAME;
   if (!clone.coordinate_frame) clone.coordinate_frame = PIPELINE_COORDINATE_FRAME;
-  if (caseId && !clone.case_id) clone.case_id = caseId;
+  if (caseId) clone.case_id = caseId;
   if (scanId && !clone.scan_id) clone.scan_id = scanId;
 
   if (!clone.metadata || typeof clone.metadata !== "object" || Array.isArray(clone.metadata)) {
     clone.metadata = {};
   }
-  if (caseId && !clone.metadata.case_id) clone.metadata.case_id = caseId;
+  if (caseId) clone.metadata.case_id = caseId;
   if (scanId && !clone.metadata.scan_id) clone.metadata.scan_id = scanId;
 
   if (!clone.bounds) {

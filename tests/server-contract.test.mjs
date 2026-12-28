@@ -8,6 +8,7 @@ import {
   buildMatureStaticCatalogs,
   conformalSphereForCase,
   displayMeshToAsciiStl,
+  getRequestedCase,
   loadDatasetManifest,
   makeServer,
   resolveCacheRoot,
@@ -45,6 +46,140 @@ test("manifest sanitization strips local source paths from browser payload", () 
   assert.equal(sanitized.cases[0].sphere_display_path, "/demo/spheres/case-001.json");
 });
 
+function archivedTriangle() {
+  return {
+    schema_version: "canonical-sphere.display.v2",
+    display_support: "physical_surface_only",
+    virtual_closure_role: "numerical_parameterization_only",
+    index_basis: "package_physical_mesh",
+    vertices: [0, 0, 1, 1, 0, 0, 0, 1, 0],
+    faces: [0, 1, 2],
+    field_names: ["radius", "forward_jacobian", "inverse_density", "conformal_factor", "mean_curvature", "physical_mask", "boundary_distance"],
+    fields: {
+      radius: [1, 2, 3],
+      forward_jacobian: [0.8, 1, 1.2],
+      inverse_density: [1.25, 1, 0.833333],
+      conformal_factor: [-0.1, 0, 0.1],
+      mean_curvature: [2, 3, 4],
+      physical_mask: [1, 1, 1],
+      boundary_distance: [0, 0.5, 1]
+    },
+    physical_vertex_mask: [true, true, true],
+    physical_face_mask: [true],
+    interface_face_mask: [false],
+    source_mesh_display: {
+      schema_version: "canonical-sphere.physical-mesh-display.v1",
+      mesh_display_format: "indexed_triangle_json",
+      index_basis: "package_physical_mesh",
+      vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      faces: [0, 1, 2],
+      n_vertices_display: 3,
+      n_faces_display: 1,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] }
+    },
+    quality: { mobius_centroid_norm: 0.0125 }
+  };
+}
+
+test("manifests reject duplicate effective scan IDs and inconsistent requests", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-identity-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifestPath = join(root, "manifest.json");
+  const cases = [{ case_id: "first" }, { case_id: "second", scan_id: "first" }];
+  await writeFile(manifestPath, JSON.stringify({
+    schema_version: "aorta-dashboard.dataset-manifest.v1", cases
+  }));
+  await assert.rejects(loadDatasetManifest({ manifestPath }), { errorCode: "duplicate_scan_id" });
+  cases[1].scan_id = "later";
+  const query = new URL("http://localhost/?case_id=first&scan_id=later");
+  assert.throws(() => getRequestedCase({ cases }, query), { errorCode: "scan_identity_mismatch" });
+});
+
+test("role-only demonstration and simulation records are never counted as CT", () => {
+  const catalog = buildMatureStaticCatalogs({ cases: [
+    { case_id: "geometry", metadata: { data_role: "synthetic_demo" } },
+    { case_id: "simulation", data_role: "fea_synthetic" }
+  ] })["aorta_patient_catalog.json"];
+  assert.deepEqual(catalog.scans.map(scan => scan.scan_type), ["demo_no_patient_data", "fea_synthetic"]);
+  assert.deepEqual(catalog.patients.map(patient => patient.real_scan_count), [0, 0]);
+  assert.equal(catalog.scans[1].is_demo, false);
+});
+
+test("local mesh roots reject duplicate filenames across directories", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-local-identity-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const folder of ["one", "two"]) {
+    await mkdir(join(root, folder));
+    await writeFile(join(root, folder, "scan.stl"), "solid scan\nendsolid scan\n");
+  }
+  await assert.rejects(loadDatasetManifest({ env: { AORTA_LOCAL_MESH_ROOT: root } }), {
+    errorCode: "duplicate_case_id"
+  });
+});
+
+test("display identity is checked before assigning catalog labels", () => {
+  const identity = { caseId: "case", scanId: "scan" };
+  for (const artifact of [
+    { case_id: "other" }, { scan_id: "other" }, { metadata: { case_id: "other" } },
+    { metadata: { scan_id: "other" } }, { _dashboard: { scan_id: "other" } }
+  ]) {
+    assert.throws(() => adaptConformalSphereArtifact(artifact, identity), { errorCode: "scan_identity_mismatch" });
+  }
+});
+
+test("archived displays require actual fields and the same mesh indexing", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-fields-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { AORTA_DASHBOARD_DATASET: join(root, "dataset.json") };
+  const displayPath = join(root, "display.json");
+  const item = { case_id: "control", sphere_display_path: displayPath };
+  await writeFile(env.AORTA_DASHBOARD_DATASET, JSON.stringify({
+    schema_version: "aorta-dashboard.dataset-manifest.v1", cases: [item]
+  }));
+  const read = async (artifact) => {
+    await writeFile(displayPath, JSON.stringify(artifact));
+    return conformalSphereForCase(item.case_id, env);
+  };
+  assert.equal((await read(archivedTriangle())).case_id, item.case_id);
+  for (const mutate of [
+    a => { delete a.fields.radius; },
+    a => a.fields.forward_jacobian.pop(),
+    a => { a.fields.conformal_factor[0] = null; },
+    a => { a.fields.physical_mask[0] = 0; },
+    a => a.field_names.push("missing"),
+    a => { a.source_mesh_display.faces = [0, 2, 1]; },
+    a => { a.faces[0] = 3; },
+    a => { a.physical_face_mask = []; },
+    a => { a.interface_vertex_mask = [false]; },
+    a => { a.source_mesh_display.n_vertices_display = 8; },
+    a => { a.vertices[0] = 2; },
+    a => { a.coordinate_frame = "unrelated"; }
+  ]) {
+    const artifact = archivedTriangle();
+    mutate(artifact);
+    await assert.rejects(read(artifact), { errorCode: "invalid_conformal_sphere_artifact" });
+  }
+});
+
+test("a matching source stem can identify an archived mesh but a conflicting digest cannot", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-source-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { AORTA_DASHBOARD_DATASET: join(root, "manifest.json") };
+  const item = { case_id: "catalog", source: { path: "surface.stl" }, sphere_display_path: "map.json" };
+  await writeFile(join(root, "surface.stl"), "source mesh");
+  await writeFile(env.AORTA_DASHBOARD_DATASET, JSON.stringify({
+    schema_version: "aorta-dashboard.dataset-manifest.v1", cases: [item]
+  }));
+  const artifact = { ...archivedTriangle(), case_id: "surface" };
+  await writeFile(join(root, "map.json"), JSON.stringify(artifact));
+  const display = await conformalSphereForCase("catalog", env);
+  assert.equal(display.case_id, "catalog");
+  assert.equal(display.source_case_id, undefined);
+  artifact.source_sha256 = "0".repeat(64);
+  await writeFile(join(root, "map.json"), JSON.stringify(artifact));
+  await assert.rejects(conformalSphereForCase("catalog", env), { errorCode: "scan_identity_mismatch" });
+});
+
 test("scan_id aliases resolve source mesh and conformal sphere endpoints", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "aorta-dashboard-scan-alias-"));
   const displayMeshPath = join(tempDir, "display-mesh.json");
@@ -58,38 +193,7 @@ test("scan_id aliases resolve source mesh and conformal sphere endpoints", async
       vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
       faces: [0, 1, 2]
     })}\n`);
-    await writeFile(spherePath, `${JSON.stringify({
-      schema_version: "canonical-sphere.display.v2",
-      display_support: "physical_surface_only",
-      virtual_closure_role: "numerical_parameterization_only",
-      index_basis: "package_physical_mesh",
-      vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
-      faces: [0, 1, 2],
-      field_names: ["radius", "forward_jacobian", "inverse_density", "conformal_factor", "mean_curvature", "physical_mask", "boundary_distance"],
-      fields: {
-        radius: [1, 2, 3],
-        forward_jacobian: [0.8, 1, 1.2],
-        inverse_density: [1.25, 1, 0.833333],
-        conformal_factor: [-0.1, 0, 0.1],
-        mean_curvature: [2, 3, 4],
-        physical_mask: [1, 1, 1],
-        boundary_distance: [0, 0.5, 1]
-      },
-      physical_vertex_mask: [true, true, true],
-      physical_face_mask: [true],
-      interface_face_mask: [false],
-      source_mesh_display: {
-        schema_version: "canonical-sphere.physical-mesh-display.v1",
-        mesh_display_format: "indexed_triangle_json",
-        index_basis: "package_physical_mesh",
-        vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
-        faces: [0, 1, 2],
-        n_vertices_display: 3,
-        n_faces_display: 1,
-        bounds: { min: [0, 0, 0], max: [1, 1, 0] }
-      },
-      quality: { mobius_centroid_norm: 0.0125 }
-    })}\n`);
+    await writeFile(spherePath, `${JSON.stringify(archivedTriangle())}\n`);
     await writeFile(manifestPath, `${JSON.stringify({
       schema_version: "aorta-dashboard.dataset-manifest.v1",
       dataset: { id: "local", name: "Local" },
@@ -125,7 +229,7 @@ test("scan_id aliases resolve source mesh and conformal sphere endpoints", async
     assert.equal(sphere.coordinate_frame, "mobius_centered_sh_canonical");
     assert.equal(sphere.display_support, "physical_surface_only");
     assert.equal(sphere.source_mesh_display.index_basis, "package_physical_mesh");
-    assert.deepEqual(sphere.bounds, { min: [0, 0, 0], max: [1, 1, 0] });
+    assert.deepEqual(sphere.bounds, { min: [0, 0, 0], max: [1, 1, 1] });
     assert.equal(sphere.field_stats.radius.min, 1);
     assert.equal(sphere.quality.mobius_center_of_mass_norm, 0.0125);
     assert.equal(sphere._dashboard.artifact_path, null);
@@ -223,6 +327,16 @@ writeFileSync(join(outDir, "quality_report.json"), JSON.stringify({
     assert.equal(sphere.display_support, "physical_surface_only");
     assert.equal(sphere._dashboard.cache_status, "generated");
     assert.equal(Object.hasOwn(sphere, "source_path"), false);
+    const second = await conformalSphereForCase("case-001", env);
+    assert.equal(second._dashboard.cache_status, "cache_hit");
+    const spheres = join(env.AORTA_DASHBOARD_CACHE, "spheres");
+    const cached = (await readdir(spheres)).find(name => name.endsWith(".json"));
+    const truncated = archivedTriangle();
+    truncated.fields.mean_curvature.pop();
+    await writeFile(join(spheres, cached), JSON.stringify(truncated));
+    await assert.rejects(conformalSphereForCase("case-001", env), {
+      errorCode: "invalid_conformal_sphere_artifact"
+    });
   } finally {
     await closeServer(server);
     await rm(tempDir, { recursive: true, force: true });
