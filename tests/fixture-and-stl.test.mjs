@@ -7,10 +7,50 @@ import {
   generatePublicFixture,
   MANIFEST_SCHEMA_VERSION
 } from "../scripts/generate-public-fixture.mjs";
-import { parseStlArrayBuffer } from "../src/lib/stl.js";
+import { parseStlArrayBuffer } from "../src/lib/aorta-dashboard/stl.js";
+import { displayArtifactState, validateDisplayMesh } from "../src/lib/aorta-dashboard/analysis.js";
+import { buildMatureStaticCatalogs, conformalSphereForCase, loadDatasetManifest } from "../scripts/preview-local-server.mjs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+test("bundled demo serves matching synthetic fields without a display adapter or cache", async () => {
+  // A repository-local cache would fail immediately if the demo attempted generation.
+  const env = { AORTA_DASHBOARD_CACHE: process.cwd() };
+  const { manifest, manifestPath } = await loadDatasetManifest({ env });
+  const catalogs = buildMatureStaticCatalogs(manifest, manifestPath);
+  const scans = catalogs["scan_manifest.json"].scans;
+  assert.equal(scans.length, 3);
+  for (const scan of scans) {
+    const sphere = await conformalSphereForCase(scan.case_id, env);
+    const mesh = JSON.parse(await readFile(new URL(`../public${scan.mesh_display_path}`, import.meta.url), "utf8"));
+    assert.equal(validateDisplayMesh(sphere), true);
+    assert.equal(sphere.case_id, mesh.case_id);
+    assert.deepEqual(sphere.faces, mesh.faces);
+    assert.equal(sphere.pipeline_family, "synthetic_demo_fixture");
+    assert.equal(sphere._dashboard.cache_status, "bundled_demo");
+    assert.equal(displayArtifactState(scan, "sphere").path, scan.conformal_sphere_url);
+    assert.equal(scan.scan_type, "demo_no_patient_data");
+    assert.equal(scan.synthetic_context, true);
+    assert.deepEqual(scan.comparability_universes, []);
+    assert.deepEqual(scan.sphere_field_names, sphere.field_names);
+    for (const field of sphere.field_names) assert.equal(sphere.fields[field].length, mesh.n_vertices_display);
+  }
+  assert.ok(catalogs["patient_manifest.json"].patients.every((row) => row.real_scan_count === 0));
+  assert.deepEqual(catalogs["aorta_labels.json"].rows, []);
+});
+
+test("an external manifest cannot opt into the bundled demo by copying its labels", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aorta-external-demo-"));
+  try {
+    const manifest = await generatePublicFixture({ outDir: dir });
+    const env = { AORTA_DASHBOARD_DATASET: dir, AORTA_DASHBOARD_CACHE: join(dir, "cache") };
+    await assert.rejects(conformalSphereForCase(manifest.cases[0].case_id, env),
+      { errorCode: "display_adapter_required" });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("public fixture manifest contains synthetic cases without real source paths", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "aorta-dashboard-fixture-"));
@@ -66,7 +106,31 @@ endfacet
 endsolid demo
 `;
   const mesh = parseStlArrayBuffer("demo.stl", new TextEncoder().encode(text).buffer);
+  assert.equal(mesh.schema_version, "aorta-dashboard.uploaded-stl-display.v1");
+  assert.equal(mesh.topology, "indexed_triangles_from_ascii_stl_upload");
   assert.equal(mesh.n_vertices_display, 3);
   assert.equal(mesh.n_faces_display, 1);
   assert.deepEqual(mesh.faces, [0, 1, 2]);
+});
+
+
+test("application STL parser preserves binary upload metadata and physical bounds", () => {
+  const buffer = new ArrayBuffer(84 + 50);
+  const view = new DataView(buffer);
+  view.setUint32(80, 1, true);
+  const vertices = [-1, 2, 3, 4, 2, 3, -1, 6, 3];
+  vertices.forEach((value, index) => view.setFloat32(96 + 4 * index, value, true));
+  const mesh = parseStlArrayBuffer("binary.stl", buffer);
+  assert.equal(mesh.schema_version, "aorta-dashboard.uploaded-stl-display.v1");
+  assert.equal(mesh.topology, "indexed_triangles_from_binary_stl_upload");
+  assert.deepEqual(mesh.vertices, vertices);
+  assert.deepEqual(mesh.faces, [0, 1, 2]);
+  assert.deepEqual(mesh.bounds, { min: [-1, 2, 3], max: [4, 6, 3] });
+});
+
+test("application STL parser rejects empty, incomplete, and degenerate uploads", () => {
+  assert.throws(() => parseStlArrayBuffer("empty.stl", new ArrayBuffer(0)), /too small/);
+  const encode = (text) => new TextEncoder().encode(text).buffer;
+  assert.throws(() => parseStlArrayBuffer("partial.stl", encode("solid partial\nvertex 0 0 0\nendsolid")), /incomplete triangle/);
+  assert.throws(() => parseStlArrayBuffer("degenerate.stl", encode("solid repeated\nvertex 0 0 0\nvertex 0 0 0\nvertex 1 0 0\nendsolid")), /degenerate triangle/);
 });

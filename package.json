@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -20,6 +20,9 @@
     "check": "npm run clean:generated && npm run generate:fixture && npm test && npm run audit:public && npm run build"
   },
   "devDependencies": {
-    "vite": "^8.0.10"
+    "vite": "8.4.6"
+  },
+  "dependencies": {
+    "three": "0.187.0"
   }
 }

@@ -1,5 +1,13 @@
 const FLOAT_PATTERN = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?";
 
+/**
+ * Parse ASCII or binary STL into indexed upload-display geometry.
+ * Coordinates retain the source file's units and frame; bounds use those units.
+ * @param {string} fileName Source filename retained in the display metadata.
+ * @param {ArrayBuffer} arrayBuffer Complete STL bytes; the input is not mutated.
+ * @returns {object} Uploaded-STL schema, flat vertex/face arrays, counts, and bounds.
+ * @throws {Error} For empty, incomplete, non-finite, or repeated-vertex triangles.
+ */
 export function parseStlArrayBuffer(fileName, arrayBuffer) {
   if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 15) {
     throw new Error("STL file is empty or too small.");

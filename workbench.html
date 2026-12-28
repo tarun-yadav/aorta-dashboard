@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Aortic Surface Workbench</title></head>
+<body>
+  <div class="workbench" id="workbench" data-layout="native">
+    <header class="wb-header">
+      <a class="wb-brand" href="/workbench.html"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M7 23V12a7 7 0 0 1 14 0v11M11 23V12a3 3 0 0 1 6 0v11M9 7V3m5 2V1m5 6V3"/></svg><span>Surface <strong>Workbench</strong></span></a>
+      <div class="segmented mode-switch" id="mode-switch" aria-label="Interaction mode"><button data-mode="inspect" aria-pressed="true">Inspect</button><button data-mode="deform" aria-pressed="false">Deform</button></div>
+      <a class="wb-page-link" id="pressure-link" href="?view=pressure" hidden>Pressure test</a>
+      <span class="wb-status" id="status" role="status">Connecting…</span>
+      <button id="inspector-toggle" aria-expanded="false" aria-controls="inspector">Inspector</button>
+    </header>
+    <main class="wb-body">
+      <section class="wb-stage" aria-label="Linked surface views">
+        <div class="wb-viewbar"><div class="segmented" aria-label="View layout"><button data-layout="native" aria-pressed="true">Wall</button><button data-layout="split" aria-pressed="false">Wall + sphere</button></div><div class="view-actions"><button id="focus-selection" title="Center the selected point in both views">Center point</button><button id="view-all">Fit views</button></div></div>
+        <section id="pressure-strip" class="wb-editbar" aria-label="Pressure control" hidden>
+          <div class="wb-edit-actions">
+            <span class="pressure-scale">Pressure p/E</span>
+            <div class="segmented" aria-label="Solved pressure levels">
+              <a href="?view=pressure&amp;at=reference" class="wb-page-link" data-pressure="reference">Reference</a>
+              <a href="?view=pressure&amp;at=low" class="wb-page-link" data-pressure="low" hidden>0.00005</a>
+              <a href="?view=pressure&amp;at=mid" class="wb-page-link" data-pressure="mid" hidden>0.000075</a>
+              <a href="?view=pressure" class="wb-page-link" data-pressure="loaded">0.0001</a>
+            </div>
+            <strong id="pressure-result"></strong>
+            <button id="pressure-peak" hidden>Peak expansion</button>
+            <button id="pressure-contraction" title="Inspect the same face at each load" hidden>Contraction point</button>
+          </div>
+          <div class="wb-edit-description"><span id="pressure-caption"></span><span id="pressure-local"></span></div>
+        </section>
+        <section class="wb-editbar" id="learned-controls" aria-label="Edit comparison" hidden>
+          <div class="wb-edit-actions">
+            <label for="edit-provider">Edit method <select id="edit-provider"></select></label>
+            <button id="choose-handle" aria-pressed="false">Pick handle</button>
+            <button id="focused-pull" aria-pressed="false" title="Make the pull fade with distance along the wall and allow more handle travel" hidden>Focused pull</button>
+            <div class="segmented" aria-label="Before and after"><button id="show-before" aria-pressed="false">Original</button><button id="show-after" aria-pressed="true">Edited</button></div>
+            <button id="saved-pull">Replay saved pull</button>
+            <button id="rotate-handle" hidden>Rotate handle</button>
+          </div>
+          <div class="wb-edit-description"><span id="edit-hint" aria-live="polite"></span><output id="pull-readout" aria-label="Handle displacement"></output><output id="travel-readout" aria-label="Handle travel and limit"></output></div>
+        </section>
+        <div class="wb-panes">
+          <section class="wb-pane" id="pane-native" aria-label="Native aortic surface"><header><h1>Aorta</h1><span id="native-case">Study CT cohort</span><button class="pane-action" id="view-cut" hidden>View cut</button></header><div class="wb-canvas" id="canvas-native"></div><div class="wb-legend" id="legend-native" aria-live="polite"></div><p class="wb-sphere-note" id="native-pull-note" hidden><i class="rim-key"></i>Teal marks the cut. Slate shades the reverse side.</p></section>
+          <section class="wb-pane" id="pane-sphere" aria-label="Spherical surface coordinates"><header><h2>Spherical map</h2><span>Retained research chart</span></header><div class="wb-canvas" id="canvas-sphere"></div><div class="wb-legend" id="legend-sphere" aria-live="polite"></div><p class="wb-sphere-note">Colors follow the wall. The dark part has no mapped surface.</p></section>
+        </div>
+        <footer class="wb-toolbar"><label>Color <select id="field"><option value="shape">Shape &amp; sides</option><option value="area">Area change</option><option value="movement">Movement</option></select></label><span class="toolbar-rule" id="edit-toolbar-rule"></span><label class="amount-control" id="amount-control">Amount <input id="amount" type="range" min="0" max="100" step="1" value="0"><output id="amount-value">0%</output></label><button id="reset-deformation">Show original</button><span class="marker-key"><i class="cyan"></i>Hover <i class="gold"></i>Selected <i class="magenta" id="handle-key"></i><span id="handle-key-label">Handle</span></span></footer>
+      </section>
+      <aside class="wb-inspector" id="inspector" hidden>
+        <header><h2 id="inspector-title">Inspection</h2><button id="inspector-close" aria-label="Close inspector">×</button></header>
+        <p class="muted" id="instruction">Click a point to center it on the aorta. Double-click to center it in both views.</p>
+        <section id="deform-controls" hidden><span class="section-label">Displacement from original</span><p id="provider-note" class="muted">Loading provider capabilities…</p><div class="segmented axis-switch" aria-label="Translation axes"><button data-axis="free" aria-pressed="true">Free</button><button data-axis="x" aria-pressed="false">X</button><button data-axis="y" aria-pressed="false">Y</button><button data-axis="z" aria-pressed="false">Z</button></div><form id="translation-form"><div class="vector-inputs"><label>X<input name="x" type="number" value="0" step="any" required></label><label>Y<input name="y" type="number" value="0" step="any" required></label><label>Z<input name="z" type="number" value="0" step="any" required></label></div><button type="submit" id="apply-translation">Set displacement</button></form><button id="select-handle">Locate edit handle</button></section>
+        <section id="rotation-controls" hidden>
+          <h3>Rotation about the handle</h3>
+          <p class="muted" id="rotation-note"></p>
+          <form id="rotation-form">
+            <div class="vector-inputs"><label>X (°)<input name="rx" type="number" value="0" step="any" min="-180" max="180" required></label><label>Y (°)<input name="ry" type="number" value="0" step="any" min="-180" max="180" required></label><label>Z (°)<input name="rz" type="number" value="0" step="any" min="-180" max="180" required></label></div>
+            <button type="submit" id="apply-rotation">Set rotation</button>
+          </form>
+          <p class="muted" id="rotation-result" role="status"></p>
+        </section>
+        <div class="sample-card"><span class="section-label">Selected point</span><strong id="selected-summary">No point selected</strong><dl id="sample-values"></dl><button id="clear-selection">Clear selection</button></div>
+        <details><summary>Technical details</summary><dl id="technical-values"></dl><p class="muted">Both views use the same wall measurements. The research chart preserves point addresses on this wall. Conformal accuracy and cross-patient alignment are separate checks. Area change is measured per face.</p><label class="section-label" for="qa-receipt">Query and preview receipt · last 20 of each</label><textarea id="qa-receipt" readonly rows="12" aria-label="Point and deformation QA receipt"></textarea></details>
+      </aside>
+    </main>
+    <div class="wb-message" id="message" hidden role="alert"><strong id="message-title">Connection unavailable</strong><p id="message-body"></p><button id="reload">Reconnect</button></div>
+  </div>
+  <script type="module" src="/src/workbench.js"></script>
+</body>
+</html>

@@ -20,6 +20,16 @@ const FORBIDDEN = [
 ];
 const LOCAL_PATH_PATTERN = /^\/(?:Users|Volumes|home|data|mnt|opt|private|tmp|var)\b/;
 
+/**
+ * Check source text and the synthetic manifest for declared publication hazards.
+ * Inspect supported text files outside skipped build/dependency trees, reject
+ * retained output directories, and check demo paths. This is a pattern-based
+ * source check; it performs no clinical de-identification or full secret audit.
+ * @param {Object} [options] Audit options.
+ * @param {string} [options.root] Dashboard root to inspect.
+ * @returns {Promise<{ok: boolean}>} Resolves with ok=true when the checks pass.
+ * @throws {Error} A check fails or source files cannot be read.
+ */
 export async function auditPublicSafety({ root = DASHBOARD_ROOT } = {}) {
   const failures = await auditGeneratedDirectories(root);
   for await (const filePath of walk(root)) {

@@ -131,7 +131,7 @@ const METHOD_CARDS = {
     label: "Aligned curvature-magnitude peer distance",
     definition: "Peer-search distance using the atlas-aligned unsigned mean-curvature magnitude field when available.",
     formula: "L2 distance between aligned mean-curvature-magnitude tiles",
-    source: "conformal-sphere-pipeline canonical sphere artifacts",
+    source: "sphere-mapping-pipeline canonical sphere artifacts",
     universe: "active comparability universe only",
     denominator: "finite curvature-magnitude distances among scans inside the active universe",
     missingness_rule: "Unavailable until mean-curvature field tiles exist for both scans.",
@@ -286,10 +286,22 @@ function distanceMapFor(scan, distanceKey) {
   return scan?.peer_distances?.[distanceKey] ?? {};
 }
 
+/**
+ * Select rows explicitly assigned to the requested comparison universe.
+ * @param {Object[]|null} scans Scan rows; missing input is treated as empty.
+ * @param {string} universeKey Exact membership label.
+ * @returns {Object[]} New array retaining the original row objects and order.
+ */
 export function activeUniverse(scans, universeKey) {
   return (scans ?? []).filter((scan) => scanBelongsToUniverse(scan, universeKey));
 }
 
+/**
+ * Test declared universe membership without inferring eligibility from metrics.
+ * @param {Object|null} scan A scan row with comparability_universes.
+ * @param {string} universeKey Exact universe label.
+ * @returns {boolean} False for missing rows, labels or membership arrays.
+ */
 export function scanBelongsToUniverse(scan, universeKey) {
   if (!scan || !universeKey) {
     return false;
@@ -299,10 +311,25 @@ export function scanBelongsToUniverse(scan, universeKey) {
     : false;
 }
 
+/**
+ * Recognize the procedural-demo URI prefix; perform no filesystem access.
+ * @param {*} path Candidate display path.
+ * @returns {boolean} Whether a string uses the declared demo prefix.
+ */
 export function isProceduralDemoPath(path) {
   return typeof path === "string" && path.startsWith(PROCEDURAL_DEMO_PREFIX);
 }
 
+/**
+ * Check the indexed display format before browser geometry construction.
+ * Require finite flat XYZ coordinates, flat zero-based triangle indices and
+ * finite three-component bounds. This is a format check; it establishes neither
+ * manifold topology nor agreement between bounds and vertices. Input is unchanged.
+ * @param {Object} mesh Display mesh payload.
+ * @param {string} [path] Context label for diagnostics, never read from disk.
+ * @returns {true} The required representation checks passed.
+ * @throws {Error} Arrays, indices or bounds are missing or malformed.
+ */
 export function validateDisplayMesh(mesh, path = "display mesh") {
   if (!Array.isArray(mesh?.vertices) || !Array.isArray(mesh?.faces)) {
     throw new Error(`Display mesh ${path} is missing vertices or faces arrays.`);
@@ -331,6 +358,14 @@ export function validateDisplayMesh(mesh, path = "display mesh") {
   return true;
 }
 
+/**
+ * Describe whether the declared mesh or sphere artifact may be displayed.
+ * Procedural content requires explicit non-patient demo status outside comparison
+ * universes. A declared ordinary path is not fetched or independently verified.
+ * @param {Object|null} scan Catalog row.
+ * @param {string} [artifactKey="mesh"] Use "sphere" for sphere-display fields.
+ * @returns {Object} Paths, status, displayable/blocked flags and a reason.
+ */
 export function displayArtifactState(scan, artifactKey = "mesh") {
   const displayPathKey = artifactKey === "sphere" ? "sphere_display_path" : "mesh_display_path";
   const sourcePath = artifactKey === "sphere"
@@ -442,6 +477,14 @@ export function displayArtifactState(scan, artifactKey = "mesh") {
   };
 }
 
+/**
+ * Resolve tile availability while preserving summary-only and demo restrictions.
+ * The result describes catalog declarations; no tile is loaded and no scientific
+ * field semantics are inferred from a filename.
+ * @param {Object|null} scan Scan row.
+ * @param {string} channelKey Field-channel label.
+ * @returns {Object} Channel, path, status, displayable flag and reason.
+ */
 export function fieldChannelStatus(scan, channelKey) {
   const path = fieldPath(scan, channelKey);
   const status = fieldStatusValue(scan, channelKey);
@@ -500,6 +543,13 @@ export function fieldChannelStatus(scan, channelKey) {
   };
 }
 
+/**
+ * Count declared sources, displays, fields and blocked/demo rows.
+ * Counts overlap by design: they describe different artifact conditions, not a
+ * partition of independent subjects. Rows and referenced files are unchanged.
+ * @param {Object[]|null} scans Scan catalog.
+ * @returns {Object} Artifact and procedural-policy counters.
+ */
 export function artifactSummary(scans) {
   const summary = {
     totalRows: scans?.length ?? 0,
@@ -552,6 +602,14 @@ export function artifactSummary(scans) {
   return summary;
 }
 
+/**
+ * Count eligibility conditions within one declared comparison universe.
+ * Included rows require a display, a field and no failed/synthetic/demo status.
+ * Diagnostic counts can overlap; context rows lie outside the selected universe.
+ * @param {Object[]|null} scans Scan catalog.
+ * @param {string} universeKey Exact comparison label.
+ * @returns {Object} Denominators, included/context counts and exclusion diagnostics.
+ */
 export function universeBreakdown(scans, universeKey) {
   const allScans = scans ?? [];
   const universeScans = activeUniverse(allScans, universeKey);
@@ -594,6 +652,15 @@ export function universeBreakdown(scans, universeKey) {
   return breakdown;
 }
 
+/**
+ * Preserve the visible selection and identify a comparable row separately.
+ * An existing out-of-universe selection remains visible; comparableScan falls
+ * back to the first universe member. Returned rows retain their original identity.
+ * @param {Object[]|null} scans Scan catalog in display order.
+ * @param {string|null} selectedScanId Requested scan identity.
+ * @param {string} universeKey Comparison universe.
+ * @returns {Object} Selected/comparable rows, membership flags and a reason.
+ */
 export function resolveSelectedScan(scans, selectedScanId, universeKey) {
   const allScans = scans ?? [];
   const selectedScan = allScans.find((scan) => scan.scan_id === selectedScanId) ?? null;
@@ -623,10 +690,24 @@ export function resolveSelectedScan(scans, selectedScanId, universeKey) {
   };
 }
 
+/**
+ * Return displayable channels in the fixed presentation order.
+ * @param {Object|null} scan Scan row.
+ * @returns {string[]} Channels admitted by fieldChannelStatus.
+ */
 export function availableFieldChannels(scan) {
   return FIELD_CHANNEL_ORDER.filter((channel) => fieldChannelStatus(scan, channel).displayable);
 }
 
+/**
+ * Combine finite catalog extents for a channel without loading field samples.
+ * Residual/delta channels receive symmetric limits around zero. scaleMode is
+ * reported as metadata; this function does not implement quantile rescaling.
+ * @param {Object[]|null} scans Rows with field_stats in consistent channel units.
+ * @param {string} channelKey Field label.
+ * @param {string} [scaleMode="equal"] Declared presentation mode.
+ * @returns {Object} Limits, optional zero centre and contributing-row denominator.
+ */
 export function fieldScale(scans, channelKey, scaleMode = "equal") {
   const extents = (scans ?? [])
     .map((scan) => scan?.field_stats?.[channelKey])
@@ -662,6 +743,15 @@ export function fieldScale(scans, channelKey, scaleMode = "equal") {
   };
 }
 
+/**
+ * Rank finite, eligible metric values inside the declared universe.
+ * Use the method card's direction; exact ties use scan ID order. The denominator
+ * counts rankable scans, not patients. No input rows or arrays are sorted in place.
+ * @param {Object[]|null} scans Scan catalog.
+ * @param {string} metricKey Metric label with a declared interpretation.
+ * @param {string} universeKey Comparison universe.
+ * @returns {Object} One-based ranks, direction and missing/excluded denominators.
+ */
 export function rankScans(scans, metricKey, universeKey) {
   const universeScans = activeUniverse(scans, universeKey);
   const card = methodCard(metricKey);
@@ -697,6 +787,14 @@ export function rankScans(scans, metricKey, universeKey) {
   };
 }
 
+/**
+ * Resolve a selected scan against the same denominator used by rankScans.
+ * @param {Object[]|null} scans Scan catalog.
+ * @param {string} selectedScanId Selected scan identity.
+ * @param {string} metricKey Metric to rank.
+ * @param {string} universeKey Comparison universe.
+ * @returns {Object} Ranking plus selected row/entry and an explicit missingness reason.
+ */
 export function selectedRank(scans, selectedScanId, metricKey, universeKey) {
   const ranks = rankScans(scans, metricKey, universeKey);
   const selectedScan = (scans ?? []).find((scan) => scan.scan_id === selectedScanId) ?? null;
@@ -719,6 +817,18 @@ export function selectedRank(scans, selectedScanId, metricKey, universeKey) {
   };
 }
 
+/**
+ * Choose nearest declared peers from finite precomputed distances.
+ * Exclude the selected scan, restrict candidates to universe membership, and
+ * break equal distances by scan ID. Missing channels remain explicit. Distances
+ * are descriptive inputs; this routine fits no model and establishes no homology.
+ * @param {Object[]|null} scans Scan catalog.
+ * @param {string} selectedScanId Source scan.
+ * @param {string} distanceKey Precomputed distance channel.
+ * @param {string} universeKey Candidate universe.
+ * @param {number} [limit=5] Nonnegative integer result limit expected by callers.
+ * @returns {Object} Peers, distance metadata and finite/missing denominators.
+ */
 export function peerScans(scans, selectedScanId, distanceKey, universeKey, limit = 5) {
   const selectedScan = (scans ?? []).find((scan) => scan.scan_id === selectedScanId) ?? null;
   const universeScans = activeUniverse(scans, universeKey).filter(
@@ -760,6 +870,12 @@ export function peerScans(scans, selectedScanId, distanceKey, universeKey, limit
   };
 }
 
+/**
+ * Resolve the declared pair residual and optional display-tile path.
+ * @param {Object|null} pair Pair row with nested or legacy flat residual fields.
+ * @param {string} channelKey Residual channel.
+ * @returns {Object} Pair identity, value/path and finite-value availability.
+ */
 export function pairResidual(pair, channelKey) {
   const value = pair?.distance_residual?.[channelKey] ?? pair?.[`distance_residual_${channelKey}`] ?? null;
   const tilePath = pair?.residual_tile_paths?.[channelKey] ?? null;
@@ -772,6 +888,15 @@ export function pairResidual(pair, channelKey) {
   };
 }
 
+/**
+ * Order a subject's scans while retaining real and synthetic context separately.
+ * Associated pair rows are selected by either subject endpoint; no averaging or
+ * longitudinal correspondence is inferred. Input collections remain unchanged.
+ * @param {string} patientId Exact subject label in the supplied catalog.
+ * @param {Object[]|null} scans Scan rows.
+ * @param {Object[]} [pairs=[]] Pair rows.
+ * @returns {Object} Ordered real/synthetic scans and matching pairs.
+ */
 export function patientTimeline(patientId, scans, pairs = []) {
   const patientScans = sortedByScanOrder((scans ?? []).filter((scan) => scan.patient_id === patientId));
   const syntheticScans = patientScans.filter(
@@ -790,6 +915,15 @@ export function patientTimeline(patientId, scans, pairs = []) {
   };
 }
 
+/**
+ * Choose display stops around a subject's synthetic sequence.
+ * Use real scans before/after the synthetic order when available, retain explicit
+ * fallbacks, and deduplicate by scan ID. These are presentation stops, not a
+ * validated anatomical trajectory or interpolation between measured surfaces.
+ * @param {string} patientId Exact subject label.
+ * @param {Object[]|null} scans Scan rows with declared ordering metadata.
+ * @returns {Object[]} Ordered row references for the sequence display.
+ */
 export function temporalSurfaceStops(patientId, scans) {
   const patientScans = sortedByScanOrder((scans ?? []).filter((scan) => scan.patient_id === patientId));
   const syntheticScans = patientScans.filter(
@@ -813,10 +947,23 @@ export function temporalSurfaceStops(patientId, scans) {
   return uniqueByScanId([startCt, ...syntheticScans, endCt].filter(Boolean));
 }
 
+/**
+ * Look up the declared metric definition; return null when it is absent.
+ * @param {string} metricKey Metric label.
+ * @param {Object} [cards] Definition mapping; defaults to the shipped cards.
+ * @returns {Object|null} Existing definition object, without copying or modification.
+ */
 export function methodCard(metricKey, cards = METHOD_CARDS) {
   return cards?.[metricKey] ?? null;
 }
 
+/**
+ * Collect catalog-based display and scientific-availability warnings.
+ * These messages explain declared failures/missingness; they do not recompute
+ * mesh quality or validate an imported numerical result.
+ * @param {Object|null} scan Selected scan row.
+ * @returns {Object[]} Fresh array of level/code/message records.
+ */
 export function qcWarnings(scan) {
   const warnings = [];
   if (!scan) {
@@ -899,6 +1046,11 @@ export function qcWarnings(scan) {
   return warnings;
 }
 
+/**
+ * Format a claim label for display without changing its scientific meaning.
+ * @param {*} claimType Underscore-separated label, or an absent value.
+ * @returns {string} Sentence-cased label or the explicit unspecified placeholder.
+ */
 export function formatClaimType(claimType) {
   if (!claimType) {
     return "Unspecified claim type";

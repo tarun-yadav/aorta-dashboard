@@ -46,6 +46,16 @@ const CASE_DEFINITIONS = [
   }
 ];
 
+/**
+ * Write deterministic, non-patient demonstration meshes and their manifest.
+ * Existing named fixture files under outDir are overwritten. generatedAt is
+ * metadata supplied by the caller; the default is fixed for reproducible output.
+ * No clinical input is loaded and no physical solver supplies the example fields.
+ * @param {Object} [options] Output directory and timestamp overrides.
+ * @param {string} [options.outDir] Synthetic-fixture root.
+ * @param {string} [options.generatedAt] Manifest timestamp.
+ * @returns {Promise<Object>} The written dataset manifest; I/O failures reject.
+ */
 export async function generatePublicFixture({ outDir = DEFAULT_OUT_DIR, generatedAt = DEFAULT_GENERATED_AT } = {}) {
   const displayDir = join(outDir, "display-meshes");
   const sphereDir = join(outDir, "spheres");
@@ -98,6 +108,15 @@ export async function generatePublicFixture({ outDir = DEFAULT_OUT_DIR, generate
   return manifest;
 }
 
+/**
+ * Construct an open parametric tube for display tests.
+ * Coordinates use arbitrary demonstration units; vertices and zero-based faces
+ * are flat XYZ/triangle arrays. The caller supplies finite shape parameters,
+ * rings >= 2 and segments >= 3. This routine does not validate those preconditions.
+ * @param {Object} definition Case ID, radius, bulge, bend, taper and twist.
+ * @param {Object} [options] Integer ring/segment counts.
+ * @returns {Object} New indexed display mesh with bounds and synthetic provenance.
+ */
 export function createSyntheticAortaMesh(definition, { rings = 30, segments = 36 } = {}) {
   const vertices = [];
   const faces = [];
@@ -145,6 +164,15 @@ export function createSyntheticAortaMesh(definition, { rings = 30, segments = 36
   };
 }
 
+/**
+ * Radially project the synthetic tube and attach illustrative vertex fields.
+ * The radius, Jacobian, density and curvature labels denote manufactured display
+ * signals, not computed physical diagnostics. Faces reference the input face
+ * array; callers must not mutate that shared array through the returned object.
+ * @param {Object} mesh Synthetic indexed mesh with bounds.
+ * @param {Object} definition The matching tube parameters and case ID.
+ * @returns {Object} Synthetic unit-sphere display payload and field summaries.
+ */
 export function createSyntheticSphereArtifact(mesh, definition) {
   const sphereVertices = [];
   const fields = {
