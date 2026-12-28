@@ -1,0 +1,10 @@
+# These are exact display metric names, reviewed as non-credentials.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "Exact scientific display identifiers"
+regexTarget = "secret"
+regexes = ['''^(?:beltrami_p95|orientation_c21_rel|orientation_c22_imag_rel)$''']

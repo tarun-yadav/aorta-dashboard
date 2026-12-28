@@ -1,10 +1,12 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 
 import {
   adaptConformalSphereArtifact,
   buildConformalSphereCommand,
   buildMatureStaticCatalogs,
+  conformalSphereForCase,
   displayMeshToAsciiStl,
   loadDatasetManifest,
   makeServer,
@@ -12,7 +14,7 @@ import {
   sanitizeManifestForClient,
   splitArgs
 } from "../scripts/preview-local-server.mjs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -119,7 +121,7 @@ test("scan_id aliases resolve source mesh and conformal sphere endpoints", async
     assert.equal(sphere.metadata.case_id, "case-001");
     assert.equal(sphere.metadata.scan_id, "scan-001");
     assert.equal(sphere.quality_schema_version, "canonical-sphere.quality.v1");
-    assert.equal(sphere.pipeline_family, "conformal-sphere-pipeline");
+    assert.equal(sphere.pipeline_family, "sphere-mapping-pipeline");
     assert.equal(sphere.coordinate_frame, "mobius_centered_sh_canonical");
     assert.equal(sphere.display_support, "physical_surface_only");
     assert.equal(sphere.source_mesh_display.index_basis, "package_physical_mesh");
@@ -295,7 +297,7 @@ test("mature static catalogs are scan-centric and do not expose local paths", as
 
     const cardsResponse = await fetch(`${baseUrl}/static/data/method_cards.json`);
     assert.equal(cardsResponse.status, 200);
-    assert.equal((await cardsResponse.json()).cards[0].pipeline_family, "conformal-sphere-pipeline");
+    assert.equal((await cardsResponse.json()).cards[0].pipeline_family, "sphere-mapping-pipeline");
 
     const fieldIndexResponse = await fetch(`${baseUrl}/static/data/field_index.json`);
     assert.equal(fieldIndexResponse.status, 200);
@@ -376,7 +378,7 @@ test("conformal sphere adapter fills mature display metadata", () => {
   assert.equal(artifact.case_id, "case-001");
   assert.equal(artifact.scan_id, "scan-001");
   assert.equal(artifact.quality_schema_version, "canonical-sphere.quality.v1");
-  assert.equal(artifact.pipeline_family, "conformal-sphere-pipeline");
+  assert.equal(artifact.pipeline_family, "sphere-mapping-pipeline");
   assert.equal(artifact.coordinate_frame, "mobius_centered_sh_canonical");
   assert.equal(artifact.display_support, "physical_surface_only");
   assert.deepEqual(artifact.bounds, { min: [-1, 0, 0], max: [1, 2, 3] });
@@ -438,14 +440,14 @@ test("conformal sphere command uses configured Python wrapper and placeholders",
     caseId: "case-001",
     env: {
       CONFORMAL_SPHERE_PYTHON: "/opt/venv/bin/python",
-      CONFORMAL_SPHERE_PATH: "/opt/bin/conformal-sphere",
+      CONFORMAL_SPHERE_PATH: "/opt/bin/sphere-map",
       CONFORMAL_SPHERE_ARGS: "--source {source} --out {out_dir} --json {output} --id {case_id}"
     }
   });
 
   assert.equal(command.command, "/opt/venv/bin/python");
   assert.deepEqual(command.args, [
-    "/opt/bin/conformal-sphere",
+    "/opt/bin/sphere-map",
     "--source",
     "/tmp/input.stl",
     "--out",
@@ -457,55 +459,25 @@ test("conformal sphere command uses configured Python wrapper and placeholders",
   ]);
 });
 
-test("default conformal sphere command calls the released canonicalize CLI", () => {
-  const command = buildConformalSphereCommand({
-    sourcePath: "/tmp/input.stl",
-    outputPath: "/tmp/output.json",
-    outputDir: "/tmp/pipeline-run",
-    caseId: "case-001",
-    env: {
-      CONFORMAL_SPHERE_LMAX: "4",
-      CONFORMAL_SPHERE_NLAT: "24",
-      CONFORMAL_SPHERE_NLON: "48"
-    }
-  });
-
-  assert.equal(command.command, "conformal-sphere");
-  assert.deepEqual(command.args, [
-    "canonicalize",
-    "/tmp/input.stl",
-    "--out",
-    "/tmp/pipeline-run",
-    "--parameterizer",
-    "radial",
-    "--nlat",
-    "24",
-    "--nlon",
-    "48",
-    "--lmax-orientation",
-    "4"
-  ]);
+test("default generation rejects the retired package display contract", () => {
+  assert.throws(() => buildConformalSphereCommand({
+    sourcePath: "/tmp/input.stl", outputPath: "/tmp/output.json", caseId: "case-001", env: {}
+  }), /CONFORMAL_SPHERE_ARGS.*display adapter/);
 });
 
-test("pipeline config can own the parameterizer instead of the interactive default", () => {
-  const command = buildConformalSphereCommand({
-    sourcePath: "/tmp/input.stl",
-    outputPath: "/tmp/output.json",
-    outputDir: "/tmp/pipeline-run",
-    caseId: "case-001",
-    env: {
-      CONFORMAL_SPHERE_CONFIG: "/tmp/canonical_sphere.yaml"
-    }
-  });
+test("generation requires an explicit adapter executable as well as arguments", () => {
+  assert.throws(() => buildConformalSphereCommand({
+    sourcePath: "/tmp/input.stl", outputPath: "/tmp/output.json", caseId: "case-001",
+    env: { CONFORMAL_SPHERE_ARGS: "--out {out_dir}" }
+  }), /CONFORMAL_SPHERE_COMMAND/);
+});
 
-  assert.deepEqual(command.args, [
-    "canonicalize",
-    "/tmp/input.stl",
-    "--out",
-    "/tmp/pipeline-run",
-    "--config",
-    "/tmp/canonical_sphere.yaml"
-  ]);
+test("explicit standalone display adapter receives its declared arguments", () => {
+  const result = buildConformalSphereCommand({
+    sourcePath: "/tmp/input.stl", outputPath: "/tmp/output.json", caseId: "case-001",
+    env: { CONFORMAL_SPHERE_COMMAND: "surface-display-adapter", CONFORMAL_SPHERE_ARGS: "{source} --json {output}" }
+  });
+  assert.deepEqual(result, { command: "surface-display-adapter", args: ["/tmp/input.stl", "--json", "/tmp/output.json"] });
 });
 
 test("argument splitter preserves quoted values", () => {
@@ -521,4 +493,74 @@ test("display mesh can be converted to ASCII STL for source endpoint fallback", 
   assert.match(stl, /^solid demo\.stl/);
   assert.match(stl, /vertex 1 0 0/);
   assert.match(stl, /endsolid demo\.stl/);
+});
+
+
+test("missing display adapter returns an actionable HTTP 422", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-adapter-required-"));
+  const meshPath = join(root, "mesh.json");
+  const manifestPath = join(root, "dataset-manifest.json");
+  const server = makeServer({ AORTA_DASHBOARD_DATASET: manifestPath, AORTA_DASHBOARD_CACHE: join(root, "cache") });
+  try {
+    await writeFile(meshPath, JSON.stringify({ vertices: [0,0,0,1,0,0,0,1,0], faces: [0,1,2] }));
+    await writeFile(manifestPath, JSON.stringify({
+      schema_version: "aorta-dashboard.dataset-manifest.v1", dataset: { id: "test", name: "Test" },
+      cases: [{ case_id: "example", source: { display_mesh_path: meshPath } }]
+    }));
+    const response = await fetch(`${await listenForTest(server)}/api/conformal-sphere?case_id=example`);
+    assert.equal(response.status, 422);
+    const body = await response.json();
+    assert.equal(body.error, "display_adapter_required");
+    assert.match(body.message, /explicit display adapter/);
+  } finally {
+    await closeServer(server);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the optional workbench binding covers both manifest spellings and the source file", async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), "chart-guard-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const body = "solid demo\nendsolid demo\n";
+  const sha = createHash("sha256").update(body).digest("hex");
+  const dataset = join(temp, "manifest.json");
+  await writeFile(join(temp, "example.stl"), body);
+  await writeFile(dataset, JSON.stringify({
+    schema_version: "aorta-dashboard.dataset-manifest.v1",
+    cases: [
+      { case_id: "nested", source: { sha256: sha.toUpperCase() } },
+      { case_id: "flat", source_sha256: sha },
+      { case_id: "local", source: { path: "example.stl" } }
+    ]
+  }));
+  const env = { AORTA_DASHBOARD_DATASET: dataset, AORTA_WORKBENCH_SOURCE_SHA256: sha };
+  for (const id of ["nested", "flat", "local"]) {
+    await assert.rejects(conformalSphereForCase(id, env), {
+      statusCode: 422, errorCode: "registered_workbench_chart"
+    });
+  }
+  await assert.rejects(conformalSphereForCase("flat", {
+    ...env, AORTA_WORKBENCH_SOURCE_SHA256: "bad-digest"
+  }), { errorCode: "invalid_workbench_source_sha256" });
+  for (const configured of ["", "0".repeat(64)]) {
+    await assert.rejects(conformalSphereForCase("flat", {
+      ...env, AORTA_WORKBENCH_SOURCE_SHA256: configured
+    }), { errorCode: "source_mesh_missing" });
+  }
+});
+
+test("a workbench-bound upload is rejected before cache writes", async (t) => {
+  const body = "solid demo\nendsolid demo\n";
+  const cache = await mkdtemp(join(tmpdir(), "chart-cache-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const server = makeServer({
+    AORTA_DASHBOARD_CACHE: cache,
+    AORTA_WORKBENCH_SOURCE_SHA256: createHash("sha256").update(body).digest("hex").toUpperCase()
+  });
+  t.after(() => closeServer(server));
+  const base = await listenForTest(server);
+  const response = await fetch(`${base}/api/conformal-sphere-upload`, { method: "POST", body });
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error, "registered_workbench_chart");
+  assert.deepEqual(await readdir(cache), []);
 });

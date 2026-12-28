@@ -1,259 +1,150 @@
 # Aorta Dashboard
 
-Public dashboard for inspecting aortic surface meshes and their canonical
-`S^2` conformal sphere artifacts. The repository ships source code and
-synthetic demonstration data only. Private meshes are loaded through an
-external manifest at runtime, and generated artifacts are cached outside the
-repository.
+Browser application and local preview API for inspecting aortic surface meshes.
+The source repository ships synthetic demonstration data. Real meshes and manifests
+are supplied externally; previews cache artifacts outside this repository.
 
-Real-data use depends on the separate Python package
-`conformal-sphere-pipeline`. The dashboard treats that package as a runtime
-requirement and does not vendor or reimplement the conformal mapping code. It
-either reads `sphere_display.json` artifacts produced by that package or invokes
-the package CLI lazily when a case is rendered.
+## Run the synthetic preview
 
-## Included
-
-- Vite browser app in `index.html`, `src/main.js`, and `src/styles.css`.
-- Public synthetic fixture generator in `scripts/generate-public-fixture.mjs`.
-- Local preview API in `scripts/preview-local-server.mjs`.
-- Public safety audit in `scripts/audit-public-safety.mjs`.
-- Node tests under `tests/`.
-
-## Quick Start
+Use Node 20.19+ or 22.12+:
 
 ```bash
 npm ci
-npm run fixture:generate
-npm test
-npm run build
-npm run audit:public
+npm run check
 npm run preview
 ```
 
-`npm run preview` starts the local API server and shows the synthetic public
-fixture. Meshes can display from the shipped fixture alone; canonical sphere
-rendering requires `conformal-sphere-pipeline` unless the manifest points to a
-current package-compatible `sphere_display.json`.
+`check` cleans generated output, regenerates synthetic fixtures, runs tests and the
+public-source audit, then builds. `preview` serves source meshes and the application.
 
-## Static Artifact Mode
+## Repository sections
 
-Use this when conformal sphere outputs have already been generated outside the
-dashboard repository:
+`src/` owns browser display, mesh parsing, and analysis presentation. `scripts/`
+owns fixture generation, source safety audit, and local API; `scripts/lib/` contains
+the explicit display-command adapter boundary. `tests/` covers fixtures, parsing,
+manifest/path sanitization, catalogs, cache location, subprocess arguments, and HTTP
+failure behavior. `public/demo/` contains versioned synthetic fixtures. Generated
+builds, dependencies, real datasets, secrets, and private mesh/field exports are
+excluded by the committed .gitignore.
 
-```bash
-# In conformal-sphere-pipeline
-conformal-sphere canonicalize input.stl --out /outside/repo/dashboard-dataset/cases/CASE001
+## Linked surface workbench
 
-# In aorta-dashboard
-AORTA_DASHBOARD_DATASET=/outside/repo/dashboard-dataset npm run preview:local
-```
+`npm run dev` also serves `/workbench.html`, a separate native/spherical surface
+workbench. The original dashboard remains at `/`. The development server proxies
+`/api/workbench` to a separately running loopback backend on port 8786; real
+geometry and fields enter only through that API and are never bundled here.
 
-The manifest may point each case to a precomputed sphere display artifact, for
-example `cases/CASE001/sphere_display.json`.
+This source includes the browser interface. The workbench needs its own
+backend, which is outside this repository. The synthetic dashboard runs
+independently.
 
-## Lazy Local Mode
+If one mesh has a registered analytic chart, set the optional server variable
+`AORTA_WORKBENCH_SOURCE_SHA256` to the 64 hexadecimal digits of its STL digest
+in your local preview environment. The catalog checks manifest digests and
+readable source files. The upload endpoint checks the submitted bytes before
+caching. A match returns HTTP 422 with `registered_workbench_chart` and asks
+the user to open the workbench. Leave the variable unset to use the catalog
+adapter for every case. Keep local digests out of source control.
 
-Use this when source STL files are available locally and conformal sphere
-artifacts should be generated on first render:
+The workbench uses pinned Three.js 0.187.0 with its official OrbitControls and
+TransformControls. Each pane has its own camera. Hover is a cyan preview; a click
+latches a gold material point that survives subsequent hover and deformation.
+The magenta handle has its own registered backend address. Selection does not
+change the editing handle. Direct translation is enabled only when the backend
+declares that provider capability; Amount can replay an existing saved edit.
 
-```bash
-python -m pip install -e /path/to/conformal-sphere-pipeline
-```
+Display buffers use GPU floating-point triangles. They do not establish
+correspondence: camera rays retain source axes and are sent to the backend,
+which returns a native face, barycentric coordinates and the analytic spherical
+point. Revisions and source/state binding digests guard replies; the selected
+address is re-evaluated after geometry changes. Movement colors interpolate
+nodal magnitudes, while point readouts use the displacement at the queried
+address. Area colors are face values. Legends occupy reserved strips outside
+the canvases. Scientific validity of the backend map/provider requires its own
+qualification beyond these frontend contracts.
 
-```bash
-AORTA_DASHBOARD_DATASET=/outside/repo/dashboard-dataset \
-AORTA_DASHBOARD_CACHE=$HOME/.cache/aorta-dashboard \
-CONFORMAL_SPHERE_PYTHON=/path/to/python \
-npm run preview:local
-```
+## Runtime and scientific contract
 
-When `CONFORMAL_SPHERE_PYTHON` is set and `CONFORMAL_SPHERE_PATH` is omitted,
-the server runs:
+The maintained Python `sphere-mapping-pipeline` version 0.2 supports `sphere-map
+map`, emitting NPZ plus JSON metadata. The old `canonicalize` command is retired.
+This dashboard currently reads the archived `canonical-sphere.display.v2` display
+contract; current map output is not that format. Installing the current package
+alone does not enable lazy sphere generation.
 
-```text
-python -m conformal_sphere_pipeline.cli canonicalize {source} --out {out_dir} --parameterizer radial --nlat 24 --nlon 48 --lmax-orientation 2
-```
+Source preview remains available by setting `AORTA_LOCAL_MESH_ROOT` to an external
+STL directory or `AORTA_DASHBOARD_DATASET` to an external dataset directory/manifest.
+An existing compatible sphere display can be supplied via `sphere_display_path`.
+Archive compatibility does not validate the old physical fields for new analyses.
 
-Without `CONFORMAL_SPHERE_PYTHON`, the server runs:
-
-```text
-conformal-sphere canonicalize {source} --out {out_dir} --parameterizer radial --nlat 24 --nlon 48 --lmax-orientation 2
-```
-
-The required package contract is:
-
-- Python distribution: `conformal-sphere-pipeline`
-- Console script: `conformal-sphere`
-- Python module: `conformal_sphere_pipeline.cli`
-- Display artifact: `{out_dir}/sphere_display.json`
-- Display schema currently consumed by the dashboard:
-  `canonical-sphere.display.v2`
-
-Useful optional environment variables:
-
-- `CONFORMAL_SPHERE_CONFIG`: path to a pipeline YAML config.
-- `CONFORMAL_SPHERE_PARAMETERIZER`: `auto`, `conformal`, or `radial`.
-  The local preview defaults to `radial` with low-bandwidth orientation so
-  on-demand loading stays interactive for large STL meshes. Set this
-  to `auto` or `conformal`, or provide `CONFORMAL_SPHERE_CONFIG`, when you want
-  the full conformal backend instead of the fast package parameterizer.
-- `AORTA_DASHBOARD_DEFAULT_PARAMETERIZER`: preview-server default when no
-  explicit package parameterizer or config is supplied. Defaults to `radial`.
-- `CONFORMAL_SPHERE_LMAX`: spherical-harmonic orientation bandwidth for local
-  generation. The preview default is `2`; the package config can use a higher
-  value for offline-quality exports.
-- `CONFORMAL_SPHERE_NLAT` and `CONFORMAL_SPHERE_NLON`: feature-grid size.
-  Preview defaults are `24` and `48`.
-- `CONFORMAL_SPHERE_ARGS`: full custom argument list. Placeholders
-  `{source}`, `{out_dir}`, `{output_dir}`, `{output}`, and `{case_id}` are
-  expanded before execution.
-
-The server stores cached artifacts under `$AORTA_DASHBOARD_CACHE`, never inside
-this repository. The cache key includes the source mesh hash, dashboard display
-schema, and pipeline settings that affect generation.
-
-### Local Mesh Root Mode
-
-If a local folder contains STL files and no manifest yet, point the preview
-server directly at that folder:
+Generation requires an explicit adapter and its declared arguments:
 
 ```bash
-AORTA_LOCAL_MESH_ROOT=/path/to/local/stl-root \
-CONFORMAL_SPHERE_PYTHON=/path/to/python \
-npm run preview:local
+CONFORMAL_SPHERE_COMMAND=/path/to/validated-display-adapter \
+CONFORMAL_SPHERE_ARGS='{source} --out {out_dir}' \
+AORTA_DASHBOARD_DATASET=/path/to/external/dataset \
+npm run preview
 ```
 
-The server recursively discovers `*.stl` files, assigns stable local case
-identifiers from filenames, streams the source STL to the browser on demand,
-and generates canonical sphere maps through `conformal-sphere-pipeline`.
+For a Python script, set `CONFORMAL_SPHERE_PYTHON` to its interpreter and
+`CONFORMAL_SPHERE_PATH` to the script. Arguments expand `{source}`, `{output}`,
+`{out_dir}`, `{output_dir}`, and `{case_id}` within argv entries; no shell expansion
+occurs. The adapter must write `{output}` directly or `{out_dir}/sphere_display.json`.
+Declare/validate field semantics, index basis, physical masks, frame, units, and
+provenance before adopting a new display adapter. Missing configuration returns
+HTTP 422 `display_adapter_required`, with an actionable explanation. This repo
+does not manufacture missing curvature/Jacobian fields from map coordinates.
 
-For a curated local dataset, use an external manifest instead:
-
-```bash
-AORTA_DASHBOARD_DATASET=/path/to/local/dashboard-dataset \
-CONFORMAL_SPHERE_PYTHON=/path/to/python \
-npm run preview:local
-```
-
-Browser-facing catalogs expose stable local sentinels and API URLs, not raw
-filesystem paths.
-
-## Dataset Manifest Contract
-
-The public app uses `case_id` everywhere. The mature dashboard adapter also
-accepts `scan_id`; when a manifest item omits it, the preview server treats
-`case_id` as the scan identifier. A dataset manifest has this shape:
+## External manifest
 
 ```json
 {
   "schema_version": "aorta-dashboard.dataset-manifest.v1",
-  "dataset": {
-    "id": "local-study",
-    "name": "Local Study"
-  },
-  "cases": [
-    {
-      "case_id": "local-case-001",
-      "scan_id": "local-scan-001",
-      "patient_id": "local-patient-001",
-      "label": "Local case 001",
-      "group": "Local",
-      "source": {
-        "kind": "local_stl",
-        "path": "/absolute/path/to/local-case-001.stl",
-        "filename": "local-case-001.stl"
-      },
-      "sphere_display_path": "cases/local-case-001/sphere_display.json",
-      "artifacts": {
-        "canonical_result": "cases/local-case-001/canonical_result.json",
-        "quality_report": "cases/local-case-001/quality_report.json",
-        "features_grid": "cases/local-case-001/features_grid.npz",
-        "sh_coeffs": "cases/local-case-001/sh_coeffs.npz"
-      },
-      "metadata": {
-        "notes": "Optional non-identifying local notes"
-      }
-    }
-  ]
+  "dataset": {"id": "local-study", "name": "Local Study"},
+  "cases": [{
+    "case_id": "local-case-001",
+    "scan_id": "local-scan-001",
+    "source": {"kind": "local_stl", "path": "/path/to/external/mesh.stl"},
+    "sphere_display_path": "cases/local-case-001/sphere_display.json"
+  }]
 }
 ```
 
-Rules:
+Keep real manifests external. Relative paths resolve from their manifest directory.
+Client catalogs use sanitized API URLs/sentinels. `scan_id` defaults to `case_id`;
+patient metadata, if present, remains separate from scan identity. Set
+`AORTA_DASHBOARD_CACHE` to an external directory; repository-local caches are rejected.
 
-- Keep manifests with real source paths outside this repository.
-- Public manifests in `public/` must not include local filesystem paths.
-- The preview server sanitizes `source.path` before sending manifest data to the browser.
-- Relative local paths in an external manifest resolve against the manifest file location.
-- `AORTA_DASHBOARD_DATASET` may point either to a dataset directory containing
-  `dataset-manifest.json` or directly to a manifest file.
-- Mature catalog rows are scan-centric. `scan_id` is `item.scan_id ||
-  item.case_id`; `patient_id` comes from `item.patient_id` or
-  `item.metadata.patient_id`, otherwise it falls back to `case_id`.
-- Browser-facing mature catalogs never include local filesystem paths. Source
-  availability is represented by stable sentinels such as
-  `aorta-source://local-scan-001`.
-- Synthetic public fixture rows are marked as demo/no-patient data. Mature
-  catalog sphere links point to `/api/conformal-sphere?scan_id=...` so lazy
-  package-backed artifacts remain the primary serving path.
+The API supports dataset manifests, source meshes, conformal-sphere displays,
+uploads, and dynamic `/static/data/` catalogs. The archived schema's field/layout
+requirements are enforced by the server before a generated artifact is accepted.
+See the tests for boundary contracts and verification limits.
 
-## API
+## Contributing
 
-The local preview server exposes:
+Use a dedicated branch and preserve unrelated changes. Run `npm ci` and
+`npm run check`. Add public-boundary regressions for browser/API changes. The public
+source audit requires generated output to be cleaned before a later standalone run.
+[Maintenance](docs/maintenance.md) records dependency checks and JSDoc review targets.
 
-- `GET /api/dataset-manifest`
-- `GET /api/source-mesh?case_id=...`
-- `GET /api/source-mesh?scan_id=...`
-- `GET /api/conformal-sphere?case_id=...`
-- `GET /api/conformal-sphere?scan_id=...`
-- `POST /api/conformal-sphere-upload`
+Document exported functions/classes with input/output shape, index basis, frames,
+units, mutation, asynchronous behavior, and failures where applicable. Keep clinical
+inputs, manifests, and caches external; synthetic fixtures need demo provenance.
+Keep sanitization at server boundaries. A new display adapter needs field/mask
+validation and frontend tests. Review staged files and outgoing history before sharing.
 
-`/api/source-mesh` streams a local STL when a private external manifest provides one. For the public synthetic fixture, the server converts the display mesh fixture into an STL stream without recording any real source path.
+## Publishing source
 
-`/api/conformal-sphere` returns a manifest-declared sphere artifact only when
-it matches the current package display schema and required field contract.
-Stale or fixture sphere artifacts fall through to lazy generation whenever a
-source mesh is available. Lazy outputs are written to
-`$AORTA_DASHBOARD_CACHE/spheres`; uploads are stored under
-`$AORTA_DASHBOARD_CACHE/uploads`.
-
-Package-generated sphere artifacts are adapted for the mature display contract
-before they are returned: missing bounds and field statistics are derived from
-embedded arrays, `case_id`/`scan_id` metadata is added, and absent package
-metadata defaults to `canonical-sphere.quality.v1`,
-`conformal-sphere-pipeline`, and `mobius_centered_sh_canonical`.
-
-The mature frontend static catalogs are served dynamically from the active
-manifest:
-
-- `GET /static/data/scan_manifest.json`
-- `GET /static/data/patient_manifest.json`
-- `GET /static/data/pair_manifest.json`
-- `GET /static/data/method_cards.json`
-- `GET /static/data/qc_summary.json`
-- `GET /static/data/peer_distances_lmax64.json`
-- `GET /static/data/field_index.json`
-- `GET /static/data/aorta_labels.json`
-- `GET /static/data/aorta_patient_catalog.json`
-- `GET /static/data/aorta_similarity_index.json`
-
-## Public Fixture
-
-Regenerate the synthetic demo data with:
+The demonstration meshes are generated
+synthetically; real study data and display artifacts stay external. Install
+Gitleaks from its official release and enable the versioned commit/push guards:
 
 ```bash
-npm run fixture:generate
+git config core.hooksPath .githooks
+python3 tools/check_source.py --history
+gitleaks git --log-opts="--all --full-history" --redact=100 --ignore-gitleaks-allow
 ```
 
-The generated public manifest contains only synthetic mesh display paths and synthetic sphere artifact paths under `public/demo/`.
-
-## Verification
-
-```bash
-npm run fixture:generate
-npm test
-npm run audit:public
-npm run build
-```
-
-`npm run check` runs the same sequence.
+CI repeats both scans. The Gitleaks exception lists only three exact display
+metric names, with the default rules retained. Human review is still required
+for new datasets and clinical content. Keep updates on the public source lineage.
+Never merge a research checkout or import its archival refs.

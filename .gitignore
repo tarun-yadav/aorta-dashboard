@@ -1,0 +1,36 @@
+# Dependency, build, preview, and test output.
+node_modules/
+dist/
+output/
+.vite/
+coverage/
+.DS_Store
+*.swp
+*.log
+
+# Real datasets and generated private display output belong outside this repo.
+data/
+local/
+cache/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.dcm
+*.nii
+*.nii.gz
+*.stl
+*.obj
+*.vtk
+*.vtu
+*.vtp
+*.ply
+*.npy
+*.npz
+# The explicitly synthetic public/demo fixture remains versioned.
+
+# Python source guard bytecode/test output.
+__pycache__/
+*.py[cod]
+.pytest_cache/

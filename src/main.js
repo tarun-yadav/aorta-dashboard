@@ -87,7 +87,7 @@ const LOCAL_CONFORMAL_ENDPOINT = "api/conformal-sphere-upload";
 const SOURCE_DATASET_KEY = "aorta-dataset";
 const CURRENT_SPHERE_SCHEMA_VERSION = "canonical-sphere.display.v2";
 const CURRENT_SPHERE_QUALITY_SCHEMA_VERSION = "canonical-sphere.quality.v1";
-const CURRENT_SPHERE_PIPELINE_FAMILY = "conformal-sphere-pipeline";
+const CURRENT_SPHERE_PIPELINE_FAMILY = "sphere-mapping-pipeline";
 const CURRENT_SPHERE_COORDINATE_FRAME = "mobius_centered_sh_canonical";
 const MIN_GLOBAL_SCALE_ARTIFACTS = 8;
 const DEFAULT_CAMERA_PITCH = -0.28;
@@ -1550,7 +1550,7 @@ function renderWarnings() {
 
 function renderMethods() {
   elements.methodLead.textContent =
-    `Catalog source: ${data.scans.length.toLocaleString()} aorta rows, ${data.labels?.row_count ?? 0} label rows, stored or lazy source-STL display meshes, and canonical sphere fields where generated. Current sphere artifacts use physical-face area-weighted Mobius centering, spherical-harmonic orientation, and physical-only display faces.`;
+    `Catalog source: ${data.scans.length.toLocaleString()} aorta rows and ${data.labels?.row_count ?? 0} label rows. Spherical displays come from archived artifacts or a configured adapter. The coordinate construction and available fields depend on the displayed artifact.`;
   const keys = unique([state.channelKey, sphereDiagnosticsKey(selectedScan())]);
   elements.methodCards.replaceChildren(...keys.map((key) => {
     const card = V4_METHOD_CARDS[key] ?? methodCard(key) ?? data.methodCards.get(key);
@@ -2803,17 +2803,17 @@ function drawLoadingState(ctx, width, height, title, lines = []) {
 }
 
 function loadingTitle(artifactKey, artifact) {
-  if (artifactKey === "sphere" && artifact?.status === "lazy_conformal_sphere") return "Building canonical sphere";
-  return artifactKey === "mesh" ? "Preparing aorta mesh" : "Opening canonical sphere";
+  if (artifactKey === "sphere" && artifact?.status === "lazy_conformal_sphere") return "Preparing spherical display";
+  return artifactKey === "mesh" ? "Preparing aorta mesh" : "Opening spherical display";
 }
 
 function loadingLines(scan, artifactKey, artifact) {
   const subject = `${compactFrameLabel(scan)} - ${scanKindPhrase(scan)}`;
   const work = artifactKey === "sphere" && artifact?.status === "lazy_conformal_sphere"
-    ? "Running the local conformal pipeline, then exporting radius, area ratio, density ratio, log scale, and curvature."
+    ? "Running the configured display adapter."
     : artifactKey === "mesh"
       ? "Fetching real triangular mesh data."
-      : "Fetching canonical sphere coordinates and scalar fields.";
+      : "Fetching the stored spherical coordinates and available fields.";
   return [subject, work];
 }
 
@@ -2822,7 +2822,7 @@ function artifactLoadErrorLines(scan, artifactKey, artifact, error) {
   if (artifact?.status === "lazy_conformal_sphere") {
     return [
       subject,
-      "The local conformal pipeline could not build this canonical sphere artifact on demand.",
+      "The configured adapter could not prepare this spherical display.",
       error?.message
     ];
   }
@@ -2837,7 +2837,7 @@ function artifactLoadErrorLines(scan, artifactKey, artifact, error) {
     subject,
     artifactKey === "mesh"
       ? "The stored display derivative is unavailable; source-STL fallback will be used when possible."
-      : "The stored canonical sphere artifact is unavailable; local generation will be used when possible.",
+      : "The stored spherical display is unavailable. A configured adapter can supply a display.",
     error?.message
   ];
 }
@@ -3884,7 +3884,7 @@ function drawSequencePlaceholder(ctx, viewport, scan, artifactKey) {
   const detail = cached?.status === "error"
     ? cached.error?.message
     : waitingForSelection
-      ? "On-demand canonical sphere generation starts when this frame is selected."
+      ? "Select this frame to prepare its spherical display."
       : artifact.reason ?? "Artifact has not been generated.";
   if (loading) scheduleLoadingFrame();
   ctx.save();
@@ -3938,7 +3938,7 @@ function drawSequencePlaceholder(ctx, viewport, scan, artifactKey) {
 
 function sequenceLoadingTitle(artifactKey, artifact) {
   if (artifactKey === "mesh") return "opening mesh";
-  return artifact?.status === "lazy_conformal_sphere" ? "building canonical sphere" : "opening canonical sphere";
+  return artifact?.status === "lazy_conformal_sphere" ? "preparing spherical display" : "opening spherical display";
 }
 
 function sequenceCamera(artifactKey, active, count) {
@@ -4253,7 +4253,7 @@ function renderSequenceFieldLegend(container, scan, field, mesh, statusText) {
 }
 
 function fieldExplanation(meta, field) {
-  return meta.explanation ?? `Color encodes ${field.label.toLowerCase()} at each canonical-sphere vertex.`;
+  return meta.explanation ?? `Color encodes ${field.label.toLowerCase()} at each displayed sphere vertex.`;
 }
 
 function fieldLegendSvg(field, meta) {
@@ -4458,7 +4458,7 @@ function sphereQualityCaption(scan, mesh) {
     || Number.isFinite(mobiusResidual)
     || Number.isFinite(orientationC21);
   if (canonical) {
-    return `Map quality - Mobius residual ${formatQualityMetric(mobiusResidual)} - SH C21 ${formatQualityMetric(orientationC21)}`;
+    return `Frame diagnostics · Mobius residual ${formatQualityMetric(mobiusResidual)} · SH C21 ${formatQualityMetric(orientationC21)}`;
   }
   const beltrami = quality.beltrami_mean ?? scan?.beltrami_mean ?? null;
   return `Beltrami ${formatMaybe(beltrami)}`;
