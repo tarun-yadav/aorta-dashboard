@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, opendir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, opendir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -252,13 +252,14 @@ async function serveConformalSphereUpload(request, response, env) {
   const cacheRoot = resolveCacheRoot(env);
   const uploadDir = join(cacheRoot, "uploads");
   const sphereDir = join(cacheRoot, "spheres");
-  await mkdir(uploadDir, { recursive: true });
-  await mkdir(sphereDir, { recursive: true });
   const uploadId = `upload-${randomUUID()}`;
   const sourcePath = join(uploadDir, `${uploadId}-${filename}`);
   const outputPath = join(sphereDir, `${uploadId}.json`);
-  await writeFile(sourcePath, body);
-  await runConformalSphereCli({ sourcePath, outputPath, caseId: uploadId, env, cacheRoot, sourceSha });
+  const job = { sourcePath, outputPath, caseId: uploadId, env, cacheRoot, sourceSha };
+  const invocation = buildConformalSphereCommand(job);
+  await mkdir(uploadDir, { recursive: true });
+  await writeFile(sourcePath, body, { flag: "wx", mode: 0o600 });
+  await runConformalSphereCli(job, invocation);
   const artifact = adaptConformalSphereArtifact(JSON.parse(await readFile(outputPath, "utf8")), {
     caseId: uploadId,
     scanId: uploadId, sourcePath, sourceSha
@@ -1199,9 +1200,10 @@ export function buildConformalSphereCommand({ sourcePath, outputPath, outputDir 
     outputDir: outputDir || defaultPipelineOutputDir(outputPath), caseId, env });
 }
 
-async function runConformalSphereCli({ sourcePath, outputPath, caseId, env, cacheRoot, sourceSha = null }) {
+async function runConformalSphereCli(job, invocation = buildConformalSphereCommand(job)) {
+  const { outputPath, env, cacheRoot, sourceSha = null } = job;
   const outputDir = defaultPipelineOutputDir(outputPath);
-  const { command, args } = buildConformalSphereCommand({ sourcePath, outputPath, outputDir, caseId, env });
+  const { command, args } = invocation;
   await mkdir(dirname(outputPath), { recursive: true });
   await mkdir(outputDir, { recursive: true });
   const result = await new Promise((resolveRun, rejectRun) => {
@@ -1548,9 +1550,9 @@ function attachDashboardMetadata(artifact, { caseId, scanId = caseId, cacheStatu
 }
 
 async function serveStatic(pathname, response) {
-  const target = staticPath(pathname);
+  const target = await staticPath(pathname);
   if (!target) {
-    throw new HttpError(403, "static_path_forbidden", "Static path is outside the dashboard root.");
+    throw new HttpError(403, "static_path_forbidden", "This file is outside the preview.");
   }
   const targetStat = await fileStat(target, "not_found");
   response.writeHead(200, {
@@ -1561,12 +1563,23 @@ async function serveStatic(pathname, response) {
   createReadStream(target).pipe(response);
 }
 
-function staticPath(pathname) {
-  const decoded = decodeURIComponent(pathname === "/" ? "/index.html" : pathname);
-  const candidates = decoded.startsWith("/demo/")
-    ? [resolve(DASHBOARD_ROOT, "public", decoded.slice(1))]
-    : [resolve(DASHBOARD_ROOT, `.${decoded}`), resolve(DASHBOARD_ROOT, "public", decoded.slice(1))];
-  return candidates.find((candidate) => isPathInside(candidate, DASHBOARD_ROOT)) ?? null;
+const PREVIEW_FILES = new Set([
+  "/index.html", "/src/main.js", "/src/styles.css",
+  "/src/lib/aorta-dashboard/analysis.js", "/src/lib/aorta-dashboard/stl.js"
+]);
+
+async function staticPath(pathname) {
+  const path = pathname === "/" ? "/index.html" : pathname;
+  const demo = path === "/demo/dataset-manifest.json"
+    || /^\/demo\/(display-meshes|spheres)\/demo-aorta-00[123]\.json$/.test(path);
+  if (!demo && !PREVIEW_FILES.has(path)) return null;
+  const root = await realpath(DASHBOARD_ROOT);
+  const target = join(root, demo ? "public" : "", path.slice(1));
+  try {
+    return await realpath(target) === target ? target : null;
+  } catch {
+    throw new HttpError(404, "not_found", "Requested file was not found.");
+  }
 }
 
 async function fileStat(path, errorCode, details = {}) {

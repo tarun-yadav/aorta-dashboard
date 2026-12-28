@@ -29,6 +29,11 @@ The preview opens three synthetic tubes and their radial projections. The
 linked views share vertex indices. The five example fields illustrate the
 controls and carry no clinical interpretation. No adapter is needed for them.
 
+`npm run preview` serves the dashboard assets and the seven bundled demo
+files on loopback. Uploads require an explicit display adapter. Without one,
+the server rejects the upload before writing to disk. With an adapter, the
+source STL can remain in the external cache even if processing later fails.
+
 The development server reads the seven synthetic files in `public/demo/`.
 Keep private inputs outside the checkout. The production build generates
 these examples from the parametric model instead of copying `public/`.

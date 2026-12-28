@@ -610,6 +610,66 @@ test("display mesh can be converted to ASCII STL for source endpoint fallback", 
 });
 
 
+test("preview serves the interface and bundled examples only", async (t) => {
+  const server = makeServer({});
+  const base = await listenForTest(server);
+  t.after(() => closeServer(server));
+  for (const path of [
+    "/", "/index.html", "/src/main.js", "/src/styles.css",
+    "/src/lib/aorta-dashboard/analysis.js", "/src/lib/aorta-dashboard/stl.js",
+    "/demo/dataset-manifest.json", "/demo/display-meshes/demo-aorta-001.json",
+    "/demo/spheres/demo-aorta-003.json"
+  ]) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, 200, path);
+    await response.arrayBuffer();
+  }
+  for (const path of ["/README.md", "/package.json", "/scripts/preview-local-server.mjs", "/demo/extra.json"]) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, 403, path);
+    await response.arrayBuffer();
+  }
+});
+
+test("a configured adapter can read a new upload and return a linked display", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-adapter-upload-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const adapter = join(root, "display.mjs");
+  const body = displayMeshToAsciiStl(archivedTriangle().source_mesh_display, "triangle.stl");
+  await writeFile(adapter, `
+    import { readFileSync, writeFileSync } from "node:fs";
+    if (readFileSync(process.argv[2], "utf8") !== ${JSON.stringify(body)}) process.exit(1);
+    writeFileSync(process.argv[3], JSON.stringify(${JSON.stringify(archivedTriangle())}));
+  `);
+  const server = makeServer({
+    AORTA_DASHBOARD_CACHE: join(root, "cache"),
+    CONFORMAL_SPHERE_PYTHON: process.execPath, CONFORMAL_SPHERE_PATH: adapter,
+    CONFORMAL_SPHERE_ARGS: "{source} {output}"
+  });
+  const base = await listenForTest(server);
+  t.after(() => closeServer(server));
+  const response = await fetch(base + "/api/conformal-sphere-upload", { method: "POST", body });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.artifact.case_id, result._dashboard.case_id);
+  assert.deepEqual(result.artifact.fields, archivedTriangle().fields);
+  assert.equal(JSON.stringify(result).includes(root), false);
+});
+
+test("an upload without an adapter leaves no cached input", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dashboard-upload-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const server = makeServer({ AORTA_DASHBOARD_CACHE: root });
+  const base = await listenForTest(server);
+  t.after(() => closeServer(server));
+  const response = await fetch(base + "/api/conformal-sphere-upload", {
+    method: "POST", body: "solid demo\nendsolid demo\n"
+  });
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error, "display_adapter_required");
+  assert.deepEqual(await readdir(root), []);
+});
+
 test("missing display adapter returns an actionable HTTP 422", async () => {
   const root = await mkdtemp(join(tmpdir(), "dashboard-adapter-required-"));
   const meshPath = join(root, "mesh.json");
