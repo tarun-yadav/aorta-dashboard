@@ -20,7 +20,7 @@
     "check": "npm run clean:generated && npm run generate:fixture && npm test && npm run audit:public && npm run build"
   },
   "devDependencies": {
-    "vite": "8.3.3"
+    "vite": "8.4.6"
   },
   "dependencies": {
     "three": "0.187.0"
